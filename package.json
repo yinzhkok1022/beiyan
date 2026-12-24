@@ -1,0 +1,13 @@
+{
+  "name": "beiyan-3d-campus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-build offline 3D real-scale campus walkthrough of Huawei Beijing Research Institute (M / K / J Zones) built with Three.js, OpenStreetMap (ODbL) vector data, and 30m Terrarium DEM.",
+  "scripts": {
+    "start": "node -e \"const http=require('http'),fs=require('fs'),path=require('path');const root=process.cwd(),port=Number(process.env.PORT)||8080;const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.json':'application/json; charset=utf-8','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon'};http.createServer((req,res)=>{const clean=decodeURIComponent((req.url||'/').split('?')[0]);const rel=clean==='/'?'index.html':clean.replace(/^\\/+/, '');const full=path.resolve(root,rel);if(!full.startsWith(root)||!fs.existsSync(full)||fs.statSync(full).isDirectory()){res.writeHead(404);res.end('Not Found');return;}res.writeHead(200,{'Content-Type':mime[path.extname(full)]||'application/octet-stream'});fs.createReadStream(full).pipe(res);}).listen(port,'127.0.0.1',()=>console.log('Beiyan 3D Campus serving at http://127.0.0.1:'+port));\"",
+    "verify": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process');const reqFiles=['index.html','styles.css','lib/three.min.js','data/campus-data.js','README.md','package.json'];const jsFiles=fs.readdirSync('js').filter(f=>f.endsWith('.js')).map(f=>path.join('js',f));for(const f of reqFiles){if(!fs.existsSync(f))throw new Error('Missing file: '+f);}for(const f of ['data/campus-data.js',...jsFiles]){cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});}const scanFiles=['index.html','styles.css',...jsFiles];const bad=[];for(const f of scanFiles){const txt=fs.readFileSync(f,'utf8');if(/https?:\\/\\//i.test(txt))bad.push(f);}if(bad.length)throw new Error('External URL found in: '+bad.join(', '));const html=fs.readFileSync('index.html','utf8');if(!html.includes('OpenStreetMap contributors'))throw new Error('Missing OSM attribution in index.html');console.log('Verified '+jsFiles.length+' JS modules + data/campus-data.js + offline HTML/CSS checks passed.');\""
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

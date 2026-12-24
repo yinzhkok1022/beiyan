@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>华为北京研究所 · 3D 实景漫游</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="day">
+  <canvas id="scene-canvas" aria-label="华为北京研究所 3D 园区漫游画布"></canvas>
+
+  <!-- Crosshair dot (only visible when pointer locked in 1P mode) -->
+  <div id="reticle" aria-hidden="true"></div>
+
+  <!-- Minimalist Top HUD -->
+  <header id="hud-top">
+    <div id="location-capsule" class="glass-card">
+      <span class="loc-dot"></span>
+      <div class="loc-text">
+        <div id="hud-location">中央景观水池</div>
+        <div id="hud-location-sub">华为北京研究所 · M区（环保园核心区）</div>
+      </div>
+    </div>
+
+    <div id="hud-actions">
+      <button id="btn-view" class="glass-btn" type="button" title="切换第一/第三人称 (V)">第一人称 (V)</button>
+      <div id="season-group" class="glass-seg" role="group" aria-label="季节切换 (快捷键 C)">
+        <button class="seg-btn" data-season="spring" type="button" title="春季 · 樱花与微风">春</button>
+        <button class="seg-btn" data-season="summer" type="button" title="夏季 · 盛夏浓荫">夏</button>
+        <button class="seg-btn active" data-season="autumn" type="button" title="秋季 · 金秋银杏">秋</button>
+        <button class="seg-btn" data-season="winter" type="button" title="冬季 · 漫天飘雪">冬</button>
+      </div>
+      <button id="btn-time" class="glass-btn" type="button" title="切换昼夜光照 (T)">晴朗白天</button>
+      <button id="btn-audio" class="glass-btn" type="button" title="开关环境音效 (M)">音效：开 (M)</button>
+      <button id="btn-help" class="glass-btn icon-btn" type="button" title="操作说明 (H)">?</button>
+    </div>
+  </header>
+
+  <!-- Subtle Bottom-Left Hint -->
+  <div id="key-hint" class="glass-chip">
+    <span class="hint-desktop">WASD 移动 · Shift 疾跑 · Space 跳跃 · V 视角 · C 季节 · T 昼夜 · Tab 地图</span>
+    <span class="hint-touch">左手摇杆移动 · 右侧滑屏转视角</span>
+  </div>
+
+  <!-- Mobile Touch Controls (shown only on coarse-pointer / touch / narrow screens after entering campus) -->
+  <div id="touch-controls" aria-label="触屏漫游控制">
+    <div id="touch-joystick" class="glass-card" role="application" aria-label="移动摇杆">
+      <div class="joystick-ring">
+        <span class="joy-tick joy-n"></span>
+        <span class="joy-tick joy-s"></span>
+        <span class="joy-tick joy-w"></span>
+        <span class="joy-tick joy-e"></span>
+      </div>
+      <div id="touch-joystick-knob"></div>
+    </div>
+    <div id="touch-actions">
+      <button id="btn-touch-sprint" class="glass-btn touch-action-btn" type="button" aria-pressed="false" aria-label="切换疾跑">疾跑</button>
+      <button id="btn-touch-jump" class="glass-btn touch-action-btn touch-jump-btn" type="button" aria-label="跳跃">跳跃</button>
+    </div>
+  </div>
+
+  <!-- Bottom-Right Live 2D Minimap (Player-Following Local Radar) -->
+  <div id="minimap-wrap" class="glass-card" title="点击放大三区总览地图并一键传送 (Tab)">
+    <canvas id="minimap-canvas" width="220" height="165"></canvas>
+    <div class="minimap-footer">
+      <span id="minimap-zone-label">M区 · 局部地图</span>
+      <span class="map-expand-tag">点击放大</span>
+    </div>
+  </div>
+
+  <!-- Unobtrusive Corner Map Attribution Chip -->
+  <div id="attribution-chip" class="glass-chip" aria-label="地图数据版权声明">
+    © OpenStreetMap contributors (ODbL) · 30m Terrarium DEM
+  </div>
+
+  <!-- Expanded Map & Teleport Modal -->
+  <div id="map-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="园区导览地图">
+    <div class="modal-panel map-panel glass-panel">
+      <div class="modal-header">
+        <div>
+          <h2>园区导览地图（M区 · K区 · J区）</h2>
+          <p class="modal-sub">基于 © OpenStreetMap contributors (ODbL) 真实路网 + 30m Terrarium DEM 真实地形高程 · 点击右侧点位或地图任意空地即可传送</p>
+        </div>
+        <button id="btn-close-map" class="glass-btn icon-btn" type="button" aria-label="关闭地图">×</button>
+      </div>
+      <div class="map-body">
+        <div class="bigmap-stage">
+          <canvas id="bigmap-canvas" width="720" height="694"></canvas>
+        </div>
+        <aside class="landmark-sidebar">
+          <div class="sidebar-title">快捷传送点</div>
+          <div id="zone-filter-group" class="zone-filter-tabs" role="tablist" aria-label="按园区筛选传送点">
+            <button class="zone-tab active" data-zone="ALL" type="button">全部</button>
+            <button class="zone-tab" data-zone="M" type="button">M区</button>
+            <button class="zone-tab" data-zone="K" type="button">K区</button>
+            <button class="zone-tab" data-zone="J" type="button">J区</button>
+          </div>
+          <div id="landmark-list" class="landmark-list"></div>
+          <div class="map-legend">
+            <span><i class="lg-dot" style="background:#6f8ea6"></i>研发办公楼</span>
+            <span><i class="lg-dot" style="background:#4a7596"></i>会展中心</span>
+            <span><i class="lg-dot" style="background:#c98a6f"></i>综合楼/餐厅</span>
+            <span><i class="lg-dot" style="background:#f5cf76;border:1px solid #7b848e"></i>外部市政道路</span>
+            <span><i class="lg-dot" style="background:#bcc2c7"></i>园区内部道路</span>
+            <span><i class="lg-dot" style="background:#63add1"></i>景观水池</span>
+            <span><i class="lg-dot" style="background:#b2d49f"></i>公园/绿地</span>
+            <span><i class="lg-dot" style="background:#c7000b"></i>当前位置</span>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help Modal -->
+  <div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="操作说明">
+    <div class="modal-panel help-panel glass-panel">
+      <div class="modal-header">
+        <div>
+          <h2>漫游操作指南</h2>
+          <p class="modal-sub">纯粹沉浸式散步 · 可穿行底层架空柱廊、内庭院与中央公园</p>
+        </div>
+        <button id="btn-close-help" class="glass-btn icon-btn" type="button" aria-label="关闭帮助">×</button>
+      </div>
+      <div class="help-grid">
+        <div class="help-row"><kbd>W A S D</kbd><span>步行移动（方向键同样适用）</span></div>
+        <div class="help-row"><kbd>Shift</kbd><span>按住疾跑</span></div>
+        <div class="help-row"><kbd>Space</kbd><span>原地或奔跑起跳</span></div>
+        <div class="help-row"><kbd>鼠标点击 / 拖拽</kbd><span>点击锁定自由转头（ESC 解锁），也可直接按住拖拽旋转</span></div>
+        <div class="help-row"><kbd>V</kbd><span>切换第一人称 / 第三人称（含访客角色与防穿墙镜头）</span></div>
+        <div class="help-row"><kbd>C</kbd><span>切换四季：春季（落花）/ 夏季（浓荫）/ 秋季（银杏落叶）/ 冬季（下雪）</span></div>
+        <div class="help-row"><kbd>T</kbd><span>切换晴朗白天 / 金色黄昏 / 静谧夜景</span></div>
+        <div class="help-row"><kbd>Tab</kbd><span>打开 / 关闭导览总览图，点击任意处一键传送</span></div>
+        <div class="help-row"><kbd>M</kbd><span>开关微风、鸟鸣与脚步声环境音</span></div>
+        <div class="help-row"><kbd>触屏手势</kbd><span>左手摇杆移动 · 右侧滑屏转视角 · 右下按键切换疾跑与跳跃</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimalist Landing Splash Overlay -->
+  <div id="splash-overlay">
+    <div class="splash-card">
+      <div class="splash-badge">HUAWEI BEIJING RESEARCH INSTITUTE</div>
+      <h1>华为北京研究所</h1>
+      <p class="splash-desc">
+        中关村环保科技示范园 M区 · K区 · J区 无缝一体实景漫游 · 基于 OpenStreetMap 真实建筑路网与 30m DEM 高程构筑
+      </p>
+      <div class="splash-meta">
+        <span>真实路网：地锦路 · 景天路 · 稻香湖路辅路 · 文松路 · 紫雀路</span>
+        <span>覆盖组团：M区（Q10~Q27）· 华为北京会展中心 / K区 · J区（Q5/Q6/Q7/Q9）</span>
+      </div>
+      <div id="splash-error" class="splash-error-box" role="alert" hidden>
+        <div id="splash-error-title" class="splash-error-title"></div>
+        <p id="splash-error-msg" class="splash-error-msg"></p>
+      </div>
+      <button id="btn-start" type="button">开始漫步（M区 · 中央水池）</button>
+      <div class="splash-quick-zones">
+        <button class="splash-zone-btn" data-spawn-zone="K" type="button">直达 华为北京会展中心 · K区</button>
+        <button class="splash-zone-btn" data-spawn-zone="J" type="button">直达 J区 · Q5~Q9 研发区</button>
+      </div>
+      <div class="splash-attribution">
+        地图数据 © OpenStreetMap contributors (ODbL) · 地形高程 AWS Terrarium 30m DEM
+      </div>
+    </div>
+  </div>
+
+  <!-- Classic offline-friendly script order (works directly via file:// double-click) -->
+  <script src="lib/three.min.js"></script>
+  <script src="data/campus-data.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/collision.js"></script>
+  <script src="js/character.js"></script>
+  <script src="js/buildings.js"></script>
+  <script src="js/environment.js"></script>
+  <script src="js/ducks.js"></script>
+  <script src="js/traffic.js"></script>
+  <script src="js/pedestrians.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/hud.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

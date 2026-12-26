@@ -156,7 +156,7 @@
     },
     onTeleport: (x, z, yaw) => {
       player.teleport(x, z, yaw);
-      const loc = collision.getLocationInfo(player.state.pos.x, player.state.pos.z);
+      const loc = collision.getLocationInfo(player.state.pos.x, player.state.pos.z, player.state.pos.y);
       hud.updateLocation(loc);
     },
     onOverlayChange: (isOpen) => {
@@ -183,7 +183,7 @@
   hud.updateAudioBadge(audio.isEnabled());
   applySeason('autumn');
   applyTimeMode('day');
-  hud.updateLocation(collision.getLocationInfo(player.state.pos.x, player.state.pos.z));
+  hud.updateLocation(collision.getLocationInfo(player.state.pos.x, player.state.pos.z, player.state.pos.y));
 
   // Splash Start button + Quick-Start Zone Buttons (Q / K / J)
   const splash = document.getElementById('splash-overlay');
@@ -192,7 +192,7 @@
     if (zoneKey && data.meta.zoneSpawns && data.meta.zoneSpawns[zoneKey]) {
       const sp = data.meta.zoneSpawns[zoneKey];
       player.teleport(sp.x, sp.z, sp.yaw);
-      hud.updateLocation(collision.getLocationInfo(player.state.pos.x, player.state.pos.z));
+      hud.updateLocation(collision.getLocationInfo(player.state.pos.x, player.state.pos.z, player.state.pos.y));
     }
     splash.classList.add('hidden');
     document.body.classList.add('campus-active');
@@ -299,7 +299,7 @@
     locTimer += dt;
     if (locTimer >= 0.18) {
       locTimer = 0;
-      const loc = collision.getLocationInfo(player.state.pos.x, player.state.pos.z);
+      const loc = collision.getLocationInfo(player.state.pos.x, player.state.pos.z, player.state.pos.y);
       hud.updateLocation(loc);
       audio.update(0.18, !!loc.nearPark, TIME_MODES[timeIndex], loc.zone === 'pond');
     }

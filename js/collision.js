@@ -149,9 +149,395 @@ window.BeiyanApp = window.BeiyanApp || {};
       addSolidPolygon(data.water.outer, 'water', 'WATER_POND');
     }
 
+    // Q13-Q16 S-shaped creek (non-walkable water hazard EXCEPT across bridges in data.bridges)
+    if (data.creek && data.creek.outer && data.creek.outer.length >= 3) {
+      addSolidPolygon(data.creek.outer, 'creek', data.creek.id || 'WATER_CREEK');
+    }
+
+    // Canals & perimeter lakes (Jing-Mi Waterduct, NW Daoxianghu lake corner)
+    (data.canals || []).forEach((cn, idx) => {
+      if (cn.polygon && cn.polygon.length >= 3) {
+        addSolidPolygon(cn.polygon, 'canal', cn.id || ('CANAL_' + idx));
+      }
+    });
+
+    // Ornamental garden ponds (K-north courtyard ponds & East context water garden)
+    (data.gardenPonds || []).forEach((gp, idx) => {
+      if (gp.polygon && gp.polygon.length >= 3) {
+        addSolidPolygon(gp.polygon, 'water', gp.id || ('GARDEN_POND_' + idx));
+      }
+    });
+
+    // K-RD sunken courtyard water basins (non-walkable reflective pools) + walkable 2.2m stone walkway bridges
+    const krdWalkDecks = [];
+    data.buildings.forEach((b) => {
+      (b.courtyardBasins || []).forEach((cb, idx) => {
+        if (cb.waterPolygon && cb.waterPolygon.length >= 3) {
+          const basinId = cb.id || (b.id + '_BASIN_' + idx);
+          const bb = computeBBox(cb.waterPolygon);
+          const bw = bb.maxX - bb.minX;
+          const bd = bb.maxZ - bb.minZ;
+          const bcx = (bb.minX + bb.maxX) * 0.5;
+          const bcz = (bb.minZ + bb.maxZ) * 0.5;
+          const spanAlongZ = bd <= bw;
+          const deckHalfW = 1.1; // matches 2.2m walkDeck width in environment.js
+          const deckHalfSpan = (spanAlongZ ? bd + 0.6 : bw + 0.6) * 0.5;
+          const dkMinX = spanAlongZ ? bcx - deckHalfW : bcx - deckHalfSpan;
+          const dkMaxX = spanAlongZ ? bcx + deckHalfW : bcx + deckHalfSpan;
+          const dkMinZ = spanAlongZ ? bcz - deckHalfSpan : bcz - deckHalfW;
+          const dkMaxZ = spanAlongZ ? bcz + deckHalfSpan : bcz + deckHalfW;
+
+          const gbb = cb.gardenPolygon && cb.gardenPolygon.length >= 3 ? computeBBox(cb.gardenPolygon) : null;
+          function makeRampSpec(dir) {
+            if (!gbb) return null;
+            const endAxis0 = (spanAlongZ ? bcz : bcx) + dir * deckHalfSpan;
+            const gardenLimit = spanAlongZ
+              ? (dir < 0 ? gbb.minZ : gbb.maxZ)
+              : (dir < 0 ? gbb.minX : gbb.maxX);
+            const avail = (gardenLimit - endAxis0) * dir;
+            if (avail <= 0.8) return null;
+            const len = Math.max(0.6, Math.min(2.2, avail - 0.7));
+            return {
+              dir,
+              endAxis0,
+              footAxis: endAxis0 + dir * len,
+              len,
+              footYNeg: 0,
+              footYPos: 0,
+            };
+          }
+
+          krdWalkDecks.push({
+            basinId,
+            waterPolygon: cb.waterPolygon,
+            center: cb.center || [bcx, bcz],
+            spanAlongZ,
+            bcx,
+            bcz,
+            halfW: deckHalfW,
+            halfSpan: deckHalfSpan,
+            minX: dkMinX,
+            maxX: dkMaxX,
+            minZ: dkMinZ,
+            maxZ: dkMaxZ,
+            poolTopY: 0,
+            topY: 0,
+            rampNeg: makeRampSpec(-1),
+            rampPos: makeRampSpec(1),
+          });
+
+          // Split rectangular reflective pool water collider around the 2.2m walkway bridge
+          // so players walk smoothly shore-to-shore while still blocked from walking off the sides into water
+          const isAxisRect = cb.waterPolygon.length === 4 && cb.waterPolygon.every((p) => (
+            (Math.abs(p[0] - bb.minX) < 1e-3 || Math.abs(p[0] - bb.maxX) < 1e-3) &&
+            (Math.abs(p[1] - bb.minZ) < 1e-3 || Math.abs(p[1] - bb.maxZ) < 1e-3)
+          ));
+          if (isAxisRect) {
+            if (spanAlongZ) {
+              if (bcx - deckHalfW > bb.minX + 0.05) {
+                addSolidPolygon(
+                  [[bb.minX, bb.minZ], [bcx - deckHalfW, bb.minZ], [bcx - deckHalfW, bb.maxZ], [bb.minX, bb.maxZ]],
+                  'water',
+                  basinId + '_W'
+                );
+              }
+              if (bb.maxX > bcx + deckHalfW + 0.05) {
+                addSolidPolygon(
+                  [[bcx + deckHalfW, bb.minZ], [bb.maxX, bb.minZ], [bb.maxX, bb.maxZ], [bcx + deckHalfW, bb.maxZ]],
+                  'water',
+                  basinId + '_E'
+                );
+              }
+            } else {
+              if (bcz - deckHalfW > bb.minZ + 0.05) {
+                addSolidPolygon(
+                  [[bb.minX, bb.minZ], [bb.maxX, bb.minZ], [bb.maxX, bcz - deckHalfW], [bb.minX, bcz - deckHalfW]],
+                  'water',
+                  basinId + '_N'
+                );
+              }
+              if (bb.maxZ > bcz + deckHalfW + 0.05) {
+                addSolidPolygon(
+                  [[bb.minX, bcz + deckHalfW], [bb.maxX, bcz + deckHalfW], [bb.maxX, bb.maxZ], [bb.minX, bb.maxZ]],
+                  'water',
+                  basinId + '_S'
+                );
+              }
+            }
+          } else {
+            addSolidPolygon(cb.waterPolygon, 'water', basinId);
+          }
+        }
+      });
+    });
+
+    function sampleKrdWalkDeck(x, z, padAlong, padAcross) {
+      const pa = padAlong || 0;
+      const pc = padAcross || 0;
+      for (let i = 0; i < krdWalkDecks.length; i++) {
+        const dk = krdWalkDecks[i];
+        const across = dk.spanAlongZ ? (x - dk.bcx) : (z - dk.bcz);
+        if (Math.abs(across) > dk.halfW + pc) continue;
+        const axis = dk.spanAlongZ ? z : x;
+        const axisMin = dk.spanAlongZ ? dk.minZ : dk.minX;
+        const axisMax = dk.spanAlongZ ? dk.maxZ : dk.maxX;
+        if (axis >= axisMin - pa && axis <= axisMax + pa) {
+          return { deck: dk, y: dk.topY, onRamp: false };
+        }
+        const uFrac = Math.max(0, Math.min(1, (across + dk.halfW) / (dk.halfW * 2)));
+        if (dk.rampNeg && axis < axisMin && axis >= dk.rampNeg.footAxis - pa) {
+          const t = Math.max(0, Math.min(1, (dk.rampNeg.endAxis0 - axis) / dk.rampNeg.len));
+          const footY = dk.rampNeg.footYNeg + (dk.rampNeg.footYPos - dk.rampNeg.footYNeg) * uFrac;
+          return { deck: dk, y: dk.topY + (footY - dk.topY) * t, onRamp: true };
+        }
+        if (dk.rampPos && axis > axisMax && axis <= dk.rampPos.footAxis + pa) {
+          const t = Math.max(0, Math.min(1, (axis - dk.rampPos.endAxis0) / dk.rampPos.len));
+          const footY = dk.rampPos.footYNeg + (dk.rampPos.footYPos - dk.rampPos.footYNeg) * uFrac;
+          return { deck: dk, y: dk.topY + (footY - dk.topY) * t, onRamp: true };
+        }
+      }
+      return null;
+    }
+
+    // Auxiliary buildings & equipment yards (enclosed structures solid; open pavilions use 8 perimeter columns + central kiosk core)
+    (data.auxStructures || []).forEach((aux, idx) => {
+      if (aux.style === 'pavilion') {
+        const w = aux.width || 12;
+        const d = aux.depth || 12;
+        const rotY = aux.rotY || 0;
+        const cosR = Math.cos(rotY);
+        const sinR = Math.sin(rotY);
+        const colCoords = [
+          [-w * 0.44, -d * 0.44], [0, -d * 0.44], [w * 0.44, -d * 0.44],
+          [-w * 0.44, 0], [w * 0.44, 0],
+          [-w * 0.44, d * 0.44], [0, d * 0.44], [w * 0.44, d * 0.44],
+        ];
+        colCoords.forEach((c) => {
+          const wx = aux.center[0] + c[0] * cosR + c[1] * sinR;
+          const wz = aux.center[1] - c[0] * sinR + c[1] * cosR;
+          if (aux.corridors && aux.corridors.length) {
+            const openEntry = aux.corridors.some((cr) => (
+              (cr.start && Math.hypot(wx - cr.start[0], wz - cr.start[1]) < 1.35) ||
+              (cr.end && Math.hypot(wx - cr.end[0], wz - cr.end[1]) < 1.35)
+            ));
+            if (openEntry) return;
+          }
+          addCircleCollider(wx, wz, 0.38, 'column');
+        });
+        addOrientedBox(
+          aux.center[0],
+          aux.center[1],
+          w * 0.21,
+          d * 0.17,
+          rotY,
+          'auxStructure',
+          (aux.id || ('AUX_' + idx)) + '_CORE'
+        );
+        // Open-sided covered gallery corridors attached to pavilion (columns only -> freely walkable!)
+        (aux.corridors || []).forEach((cr) => {
+          if (!cr.start || !cr.end) return;
+          const dx = cr.end[0] - cr.start[0];
+          const dz = cr.end[1] - cr.start[1];
+          const len = Math.hypot(dx, dz);
+          if (len < 1.5) return;
+          const ux = dx / len, uz = dz / len;
+          const nx = -uz, nz = ux;
+          const cw = cr.width || 4.2;
+          const colLat = cw * 0.43;
+          const bays = Math.max(2, Math.round(len / (cr.baySpacing || 3.4)));
+          for (let bi = 0; bi <= bays; bi++) {
+            const t = bi / bays;
+            const px = cr.start[0] + dx * t;
+            const pz = cr.start[1] + dz * t;
+            addCircleCollider(px - nx * colLat, pz - nz * colLat, 0.28, 'column');
+            addCircleCollider(px + nx * colLat, pz + nz * colLat, 0.28, 'column');
+          }
+        });
+      } else if (aux.polygon && aux.polygon.length >= 3) {
+        addSolidPolygon(aux.polygon, 'auxStructure', aux.id || ('AUX_' + idx));
+      }
+    });
+
+    // Curved glass underground garage ramp canopies (prevent walking into recessed dark ramp pits / glass shells)
+    (data.garageCanopies || []).forEach((gc, idx) => {
+      if (gc.polygon && gc.polygon.length >= 3) {
+        addSolidPolygon(gc.polygon, 'garageCanopy', gc.id || ('CANOPY_' + idx));
+      }
+    });
+
     (data.contextBuildings || []).forEach((cb) => {
       addSolidPolygon(cb.polygon, 'context', 'CTX_' + cb.osmId);
     });
+
+    // Precompute bridge geometry (exact shared deck arch formula with environment.js) & side railing colliders
+    const bridgeMeta = (data.bridges || []).map((br, idx) => {
+      const sx = br.start[0], sz = br.start[1];
+      const ex = br.end[0], ez = br.end[1];
+      const dx = ex - sx, dz = ez - sz;
+      const spanLenSq = dx * dx + dz * dz || 1;
+      const spanLen = Math.sqrt(spanLenSq);
+      const tx = dx / spanLen, tz = dz / spanLen;
+      const nx = -tz, nz = tx;
+      const halfW = (br.width || 2.8) * 0.5;
+      const deckBaseY = typeof br.deckBaseY === 'number' ? br.deckBaseY : 0.08;
+      const archRise = typeof br.archRise === 'number' ? br.archRise : 0.58;
+      const pad = halfW + 2.0;
+      const minX = Math.min(sx, ex) - pad;
+      const maxX = Math.max(sx, ex) + pad;
+      const minZ = Math.min(sz, ez) - pad;
+      const maxZ = Math.max(sz, ez) + pad;
+
+      // Register both side railing colliders so players cannot walk off the bridge sides into the creek
+      const railU0 = -0.18;
+      const railU1 = spanLen + 0.18;
+      const railInner = Math.max(0.95, halfW - 0.08);
+      const railOuter = halfW + 0.14;
+      [-1, 1].forEach((side) => {
+        const v0 = side * railInner;
+        const v1 = side * railOuter;
+        const p0 = [sx + tx * railU0 + nx * v0, sz + tz * railU0 + nz * v0];
+        const p1 = [sx + tx * railU1 + nx * v0, sz + tz * railU1 + nz * v0];
+        const p2 = [sx + tx * railU1 + nx * v1, sz + tz * railU1 + nz * v1];
+        const p3 = [sx + tx * railU0 + nx * v1, sz + tz * railU0 + nz * v1];
+        addSolidPolygon([p0, p1, p2, p3], 'railing', (br.id || ('BRIDGE_' + idx)) + '_RAIL_' + (side > 0 ? 'L' : 'R'));
+      });
+
+      return {
+        id: br.id || ('BRIDGE_' + idx),
+        name: br.name || '溪上小桥',
+        zone: br.zone || 'M',
+        style: br.style || 'arched-timber-stone',
+        sx, sz, ex, ez, dx, dz,
+        spanLen, spanLenSq,
+        tx, tz, nx, nz,
+        halfW, deckBaseY, archRise,
+        minX, maxX, minZ, maxZ,
+      };
+    });
+
+    function sampleBridge(x, z, padAlong, padAcross) {
+      const pa = padAlong || 0;
+      const pc = padAcross || 0;
+      for (let i = 0; i < bridgeMeta.length; i++) {
+        const br = bridgeMeta[i];
+        if (x < br.minX - pa - pc || x > br.maxX + pa + pc ||
+            z < br.minZ - pa - pc || z > br.maxZ + pa + pc) {
+          continue;
+        }
+        const rx = x - br.sx;
+        const rz = z - br.sz;
+        const u = rx * br.tx + rz * br.tz;
+        const v = rx * br.nx + rz * br.nz;
+        if (u >= -pa && u <= br.spanLen + pa && Math.abs(v) <= br.halfW + pc) {
+          const tRaw = (rx * br.dx + rz * br.dz) / br.spanLenSq;
+          const t = Math.max(0, Math.min(1, tRaw));
+          const deckTopY = br.deckBaseY + br.archRise * Math.sin(Math.PI * t);
+          return { bridge: br, u, v, t, deckTopY };
+        }
+      }
+      return null;
+    }
+
+    // Precompute plazas, parkPaths, sports courts, bus lot, canals & creek bboxes for fast height/surface/location lookups
+    const plazaMeta = (data.plazas || []).filter((p) => p.polygon && p.polygon.length >= 3).map((p) => ({
+      ...p,
+      bbox: computeBBox(p.polygon),
+    }));
+
+    const parkPathMeta = (data.parkPaths || []).filter((p) => p.points && p.points.length >= 2).map((p) => {
+      const bb = computeBBox(p.points);
+      const halfW = (p.width || 2.4) * 0.55;
+      const pad = halfW + 0.5;
+      return {
+        ...p,
+        _halfW: halfW,
+        _bb: { minX: bb.minX - pad, maxX: bb.maxX + pad, minZ: bb.minZ - pad, maxZ: bb.maxZ + pad },
+      };
+    });
+
+    const canalMeta = (data.canals || []).filter((c) => c.polygon && c.polygon.length >= 3).map((c) => ({
+      ...c,
+      bbox: computeBBox(c.polygon),
+    }));
+
+    const creekOuterBBox = (data.creek && data.creek.outer && data.creek.outer.length >= 3)
+      ? computeBBox(data.creek.outer)
+      : null;
+
+    const sportsCourtsMeta = ((data.sportsAndBus && data.sportsAndBus.courts) || [])
+      .filter((c) => c.polygon && c.polygon.length >= 3)
+      .map((c) => ({ ...c, bbox: computeBBox(c.polygon) }));
+
+    const busLotMeta = (data.sportsAndBus && data.sportsAndBus.busLot && data.sportsAndBus.busLot.polygon)
+      ? { ...data.sportsAndBus.busLot, bbox: computeBBox(data.sportsAndBus.busLot.polygon) }
+      : null;
+
+    const auxMeta = (data.auxStructures || []).filter((a) => a.polygon && a.polygon.length >= 3).map((a) => ({
+      ...a,
+      bbox: computeBBox(a.polygon),
+    }));
+
+    const corridorMeta = [];
+    (data.auxStructures || []).forEach((a) => {
+      (a.corridors || []).forEach((cr) => {
+        if (cr.polygon && cr.polygon.length >= 3) {
+          corridorMeta.push({ ...cr, bbox: computeBBox(cr.polygon) });
+        }
+      });
+    });
+
+    const gardenPondsMeta = (data.gardenPonds || []).filter((gp) => gp.polygon && gp.polygon.length >= 3).map((gp) => ({
+      ...gp,
+      bbox: computeBBox(gp.polygon),
+    }));
+
+    const surfaceParkingMeta = (data.surfaceParking || []).filter((sp) => sp.polygon && sp.polygon.length >= 3).map((sp) => ({
+      ...sp,
+      bbox: computeBBox(sp.polygon),
+    }));
+
+    const canopyMeta = (data.garageCanopies || []).filter((g) => g.polygon && g.polygon.length >= 3).map((g) => ({
+      ...g,
+      bbox: computeBBox(g.polygon),
+    }));
+
+    const krdBasinsMeta = [];
+    data.buildings.forEach((b) => {
+      (b.courtyardBasins || []).forEach((cb) => {
+        if (cb.waterPolygon && cb.waterPolygon.length >= 3) {
+          krdBasinsMeta.push({
+            ...cb,
+            bbox: computeBBox(cb.waterPolygon),
+            gardenBBox: cb.gardenPolygon && cb.gardenPolygon.length >= 3 ? computeBBox(cb.gardenPolygon) : null,
+          });
+        }
+      });
+    });
+
+    function isOnParkPath(x, z, extra) {
+      const ex = extra || 0;
+      for (let i = 0; i < parkPathMeta.length; i++) {
+        const pp = parkPathMeta[i];
+        const bb = pp._bb;
+        if (x < bb.minX - ex || x > bb.maxX + ex || z < bb.minZ - ex || z > bb.maxZ + ex) continue;
+        const lim = pp._halfW + ex;
+        for (let k = 0; k < pp.points.length - 1; k++) {
+          const a = pp.points[k], b = pp.points[k + 1];
+          if (distToSegment(x, z, a[0], a[1], b[0], b[1]) <= lim) return pp;
+        }
+      }
+      return null;
+    }
+
+    function findPlazaAt(x, z) {
+      for (let i = 0; i < plazaMeta.length; i++) {
+        const pl = plazaMeta[i];
+        const bb = pl.bbox;
+        if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+        if (pointInPolygon(x, z, pl.polygon)) return pl;
+      }
+      return null;
+    }
 
     // Walkable outer bounds spanning Q, K, and J zones (including perimeter municipal roads)
     const mb = (data.meta && data.meta.bounds) || {};
@@ -229,20 +615,58 @@ window.BeiyanApp = window.BeiyanApp || {};
       return fw > 0 ? rawH * (1 - fw) : rawH;
     }
 
-    function setTerrainHeightProvider(fn) {
-      terrainHeightProvider = typeof fn === 'function' ? fn : null;
-    }
-
-    function setRoadSurfaceProvider(fn) {
-      roadSurfaceProvider = typeof fn === 'function' ? fn : null;
-    }
-
     function getTerrainHeight(x, z) {
       if (terrainHeightProvider) {
         const y = terrainHeightProvider(x, z);
         if (typeof y === 'number' && !Number.isNaN(y)) return y;
       }
       return getDemHeight(x, z);
+    }
+
+    // Matches environment.js getBaseLandY(x, z) = Math.max(getDem, getTerrainMeshY)
+    function getBaseLandY(x, z) {
+      return Math.max(getDemHeight(x, z), getTerrainHeight(x, z));
+    }
+
+    function refreshKrdWalkDecks() {
+      for (let i = 0; i < krdWalkDecks.length; i++) {
+        const dk = krdWalkDecks[i];
+        let maxW = -Infinity;
+        for (let k = 0; k < dk.waterPolygon.length; k++) {
+          const p = dk.waterPolygon[k];
+          const h = getBaseLandY(p[0], p[1]);
+          if (h > maxW) maxW = h;
+        }
+        if (dk.center) {
+          const cH = getBaseLandY(dk.center[0], dk.center[1]);
+          if (cH > maxW) maxW = cH;
+        }
+        const poolTopY = maxW + 0.24;
+        dk.poolTopY = poolTopY;
+        dk.topY = poolTopY + 0.10; // walkDeck center at poolTopY + 0.03, thickness 0.14 -> top = poolTopY + 0.10
+        const ramps = [dk.rampNeg, dk.rampPos];
+        for (let r = 0; r < ramps.length; r++) {
+          const rp = ramps[r];
+          if (!rp) continue;
+          if (dk.spanAlongZ) {
+            rp.footYNeg = getBaseLandY(dk.bcx - dk.halfW, rp.footAxis) + 0.055;
+            rp.footYPos = getBaseLandY(dk.bcx + dk.halfW, rp.footAxis) + 0.055;
+          } else {
+            rp.footYNeg = getBaseLandY(rp.footAxis, dk.bcz - dk.halfW) + 0.055;
+            rp.footYPos = getBaseLandY(rp.footAxis, dk.bcz + dk.halfW) + 0.055;
+          }
+        }
+      }
+    }
+    refreshKrdWalkDecks();
+
+    function setTerrainHeightProvider(fn) {
+      terrainHeightProvider = typeof fn === 'function' ? fn : null;
+      refreshKrdWalkDecks();
+    }
+
+    function setRoadSurfaceProvider(fn) {
+      roadSurfaceProvider = typeof fn === 'function' ? fn : null;
     }
 
     function getRoadHeight(x, z, fallbackLift) {
@@ -361,6 +785,44 @@ window.BeiyanApp = window.BeiyanApp || {};
         bBaseY = Math.max(bBaseY, Math.min(centerDem + 0.45, maxCornerH + 0.06));
       }
       return bBaseY;
+    }
+
+    // Open pavilion stone plinth platforms (exact match to buildings.js: BoxGeometry(w+1, 2.3, d+1) centered at y=-0.95 -> top = baseDem + 0.20)
+    const pavilionMeta = (data.auxStructures || [])
+      .filter((a) => a.style === 'pavilion' && a.center)
+      .map((a) => {
+        const cx = a.center[0], cz = a.center[1];
+        const halfW = ((a.width || 12) + 1.0) * 0.5;
+        const halfD = ((a.depth || 12) + 1.0) * 0.5;
+        const rotY = a.rotY || 0;
+        const cosR = Math.cos(rotY), sinR = Math.sin(rotY);
+        const pad = Math.hypot(halfW, halfD) + 0.5;
+        return {
+          id: a.id || 'PAVILION',
+          cx,
+          cz,
+          halfW,
+          halfD,
+          cosR,
+          sinR,
+          topY: getDemHeight(cx, cz) + 0.20,
+          minX: cx - pad,
+          maxX: cx + pad,
+          minZ: cz - pad,
+          maxZ: cz + pad,
+        };
+      });
+
+    function findPavilionAt(x, z) {
+      for (let i = 0; i < pavilionMeta.length; i++) {
+        const pv = pavilionMeta[i];
+        if (x < pv.minX || x > pv.maxX || z < pv.minZ || z > pv.maxZ) continue;
+        const dx = x - pv.cx, dz = z - pv.cz;
+        const lx = dx * pv.cosR - dz * pv.sinR;
+        const lz = dx * pv.sinR + dz * pv.cosR;
+        if (Math.abs(lx) <= pv.halfW && Math.abs(lz) <= pv.halfD) return pv;
+      }
+      return null;
     }
 
     // Precompute building upper-shell bboxes, plinth heights & inner courtyard bboxes for fast lookup
@@ -537,6 +999,17 @@ window.BeiyanApp = window.BeiyanApp || {};
         const t = (q13NorthStairs.zHigh - z) / (q13NorthStairs.zHigh - q13NorthStairs.zLow);
         return Q13_NORTH_TERRACE_Y * (1 - Math.max(0, Math.min(1, t)));
       }
+      // 0.5. Arched footbridges (exact shared sin-arch formula with environment.js: deckBaseY + archRise * sin(pi * t))
+      // Tight lateral bound (-0.20m inside halfW) prevents carved creek banks outside railings from snapping up to deck height
+      const bridgeHit = sampleBridge(x, z, 0.25, -0.20);
+      if (bridgeHit) {
+        return bridgeHit.deckTopY;
+      }
+      // 0.6. K-RD 4 courtyard basin stone walkway bridges & end approach ramps (exact match to environment.js)
+      const krdDeck = sampleKrdWalkDeck(x, z, 0, 0);
+      if (krdDeck) {
+        return krdDeck.y;
+      }
       // 1. South-east B1->1F grand staircase (climbs south from z=-36.5 at -2.2m up to z=-21.5 at 0m)
       const se = sinkStairs.southExit;
       if (x >= se.minX && x <= se.maxX && z >= se.zLow && z <= se.zHigh) {
@@ -565,11 +1038,14 @@ window.BeiyanApp = window.BeiyanApp || {};
           return b.apronY;
         }
       }
-      // 5. Real 30m Terrarium DEM terrain mesh elevation + road / stone plaza surface lift
+      // 5. Real 30m Terrarium DEM terrain mesh elevation + road / stone plaza / footpath surface lift
       const terrainY = getTerrainHeight(x, z);
       let h = terrainY;
-      // Flat sunken-rim stone plaza (matches road-aligned rimPlazaOuter in environment.js, top at y = 0.06)
-      if ((x >= -53.2 && x <= 14.0 && z >= -101.5 && z <= -78.0)
+      // Flat sunken-rim stone plaza (matches shrunk rimPlazaOuter in environment.js, top at y = 0.06)
+      // North rim shrunk to narrow collar z=[-81.0..-78.0] excluding the creek cascade opening x=[-18.2..-11.2]
+      const casc = data.creek && data.creek.cascade;
+      const inCascadeOpening = !!(casc && x >= casc.openingMinX && x <= casc.openingMaxX);
+      if (((x >= -68.5 && x <= 14.0 && z >= -81.0 && z <= -78.0) && !inCascadeOpening)
         || (x >= -68.5 && x <= -66.0 && z >= -81.0 && z <= -15.6)
         || (x >= -68.5 && x <= 76.5 && z >= -21.5 && z <= -4.1)) {
         if (h < 0.06) h = 0.06;
@@ -581,6 +1057,94 @@ window.BeiyanApp = window.BeiyanApp || {};
       // K-EXH draped arrival plaza (+0.045)
       if (x >= -15 && x <= 99 && z >= -366 && z <= -324) {
         h += 0.045;
+      } else {
+        const plHit = findPlazaAt(x, z);
+        if (plHit) {
+          if (plHit.style === 'roundabout' && plHit.islandRadius && plHit.center) {
+            const distR = Math.hypot(x - plHit.center[0], z - plHit.center[1]);
+            const iRad = plHit.islandRadius;
+            const cy = getBaseLandY(plHit.center[0], plHit.center[1]);
+            if (distR <= iRad - 0.15) {
+              // Lush grassy island crown (environment.js: top at cy + 0.34)
+              const grassTopY = cy + 0.34;
+              if (grassTopY > h) h = grassTopY;
+            } else if (distR <= iRad + 0.35) {
+              // Stone curb ring around roundabout island (environment.js: top at cy + 0.30)
+              const curbTopY = cy + 0.30;
+              if (curbTopY > h) h = curbTopY;
+            } else if (distR <= iRad + 0.45) {
+              // Outer beveled curb rim transition down to surrounding plaza apron
+              const t = (distR - (iRad + 0.35)) / 0.10;
+              const edgeY = (cy + 0.30) * (1 - t) + (terrainY + 0.045) * t;
+              if (edgeY > h) h = edgeY;
+            } else {
+              const plY = terrainY + 0.045;
+              if (plY > h) h = plY;
+            }
+          } else {
+            const plY = terrainY + 0.045;
+            if (plY > h) h = plY;
+          }
+        }
+      }
+      // Curved park footpaths (match draped stone footpaths & smooth abutment entry at 0.08m)
+      if (isOnParkPath(x, z, 0)) {
+        const pathY = terrainY + 0.075;
+        if (pathY > h) h = pathY;
+      }
+      // Sports courts (+0.072m) & shuttle bus parking lot (+0.062m) draped over getBaseLandY in environment.js
+      let onSportsCourt = false;
+      for (let i = 0; i < sportsCourtsMeta.length; i++) {
+        const sc = sportsCourtsMeta[i];
+        const bb = sc.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, sc.polygon)) {
+          const courtY = getBaseLandY(x, z) + 0.072;
+          if (courtY > h) h = courtY;
+          onSportsCourt = true;
+          break;
+        }
+      }
+      if (!onSportsCourt && busLotMeta) {
+        const bb = busLotMeta.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, busLotMeta.polygon)) {
+          const lotY = getBaseLandY(x, z) + 0.062;
+          if (lotY > h) h = lotY;
+        }
+      }
+      // SE-A / SE-B west roadside surface parking rows (+0.058m draped asphalt apron)
+      for (let i = 0; i < surfaceParkingMeta.length; i++) {
+        const sp = surfaceParkingMeta[i];
+        const bb = sp.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, sp.polygon)) {
+          const spY = getBaseLandY(x, z) + 0.058;
+          if (spY > h) h = spY;
+          break;
+        }
+      }
+      // Open pavilion raised granite plinths (buildings.js: baseDem + 0.20)
+      const pavHit = findPavilionAt(x, z);
+      if (pavHit && pavHit.topY > h) {
+        h = pavHit.topY;
+      }
+      // Covered garden corridor flush stone decks (+0.08m)
+      for (let i = 0; i < corridorMeta.length; i++) {
+        const cr = corridorMeta[i];
+        const bb = cr.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, cr.polygon)) {
+          const crY = getBaseLandY(x, z) + 0.08;
+          if (crY > h) h = crY;
+          break;
+        }
+      }
+      // K-RD courtyard stone garden aprons (+0.055m draped over getBaseLandY in environment.js)
+      for (let i = 0; i < krdBasinsMeta.length; i++) {
+        const kb = krdBasinsMeta[i];
+        const gbb = kb.gardenBBox;
+        if (gbb && x >= gbb.minX && x <= gbb.maxX && z >= gbb.minZ && z <= gbb.maxZ && pointInPolygon(x, z, kb.gardenPolygon)) {
+          const gardenY = getBaseLandY(x, z) + 0.055;
+          if (gardenY > h) h = gardenY;
+          break;
+        }
       }
       // Road surface lift (exact injected road mesh provider when available, else fallback lift)
       if (roadSurfaceProvider) {
@@ -616,10 +1180,17 @@ window.BeiyanApp = window.BeiyanApp || {};
       return h;
     }
 
-    // Thin safety glass railing / retaining-wall barriers along sunken perimeter drop-offs (leaving both stair mouths wide open!)
+    // Thin safety glass railing / retaining-wall barriers along sunken perimeter drop-offs
+    // Leaving northEntry stairs (x=-8.5..5.5), southExit stairs (x=2.2..11.4), and creek cascade outlet (x=-18.2..-11.2) open!
+    const cascOpenMinX = (data.creek && data.creek.cascade && typeof data.creek.cascade.openingMinX === 'number')
+      ? data.creek.cascade.openingMinX : -18.2;
+    const cascOpenMaxX = (data.creek && data.creek.cascade && typeof data.creek.cascade.openingMaxX === 'number')
+      ? data.creek.cascade.openingMaxX : -11.2;
     const sunkenBarriers = [
-      // North rim west of northEntry stairs
-      [[-66.7, -78.2], [-8.5, -78.2], [-8.5, -77.8], [-66.7, -77.8]],
+      // North rim west of creek cascade opening
+      [[-66.7, -78.2], [cascOpenMinX, -78.2], [cascOpenMinX, -77.8], [-66.7, -77.8]],
+      // North rim between creek cascade opening and northEntry stairs
+      [[cascOpenMaxX, -78.2], [-8.5, -78.2], [-8.5, -77.8], [cascOpenMaxX, -77.8]],
       // North rim east of northEntry stairs
       [[5.5, -78.2], [12.8, -78.2], [12.8, -77.8], [5.5, -77.8]],
       // West rim
@@ -674,10 +1245,8 @@ window.BeiyanApp = window.BeiyanApp || {};
       });
     });
 
-    // Waterside plaza ornamental flowerbeds (matching environment.js north/south 1F plaza beds)
+    // Waterside plaza ornamental flowerbed (south 1F plaza bed only — north beds removed for restored Q13-Q16 woodland & creek)
     const plazaBedRects = [
-      [[-25.6, -95.3], [-14.4, -95.3], [-14.4, -92.7], [-25.6, -92.7]],
-      [[-45.6, -95.3], [-34.4, -95.3], [-34.4, -92.7], [-45.6, -92.7]],
       [[-19.6, -18.3], [-8.4, -18.3], [-8.4, -15.7], [-19.6, -15.7]],
     ];
     plazaBedRects.forEach((poly, i) => {
@@ -716,6 +1285,8 @@ window.BeiyanApp = window.BeiyanApp || {};
         // 1. Solid polygons via spatial hash
         visitStamp++;
         const sStamp = visitStamp;
+        // Allow walking smoothly across any footbridge deck spanning the creek (bridge side railings still block lateral exit!)
+        const onBridgeWalkway = bridgeMeta.length > 0 && !!sampleBridge(px, pz, radius + 0.35, -0.10);
         for (let gx = c0; gx <= c1; gx++) {
           for (let gz = r0; gz <= r1; gz++) {
             const arr = solidGrid.get(gx + ',' + gz);
@@ -724,6 +1295,7 @@ window.BeiyanApp = window.BeiyanApp || {};
               const obj = arr[s];
               if (obj._stamp === sStamp) continue;
               obj._stamp = sStamp;
+              if (obj.kind === 'creek' && onBridgeWalkway) continue;
               const bb = obj.bbox;
               if (px < bb.minX - radius - 0.5 || px > bb.maxX + radius + 0.5 ||
                   pz < bb.minZ - radius - 0.5 || pz > bb.maxZ + radius + 0.5) {
@@ -931,6 +1503,21 @@ window.BeiyanApp = window.BeiyanApp || {};
 
     /* Check if point is near ground for surface audio & UI */
     function getSurfaceType(x, z) {
+      // Footbridges over creek -> wood timber deck
+      if (sampleBridge(x, z, 0.25, -0.20)) {
+        return 'wood';
+      }
+      // K-RD courtyard basin stone walkway bridges, end approach ramps & stone garden aprons -> stone
+      if (sampleKrdWalkDeck(x, z, 0, 0)) {
+        return 'stone';
+      }
+      for (let i = 0; i < krdBasinsMeta.length; i++) {
+        const kb = krdBasinsMeta[i];
+        const gbb = kb.gardenBBox;
+        if (gbb && x >= gbb.minX && x <= gbb.maxX && z >= gbb.minZ && z <= gbb.maxZ && pointInPolygon(x, z, kb.gardenPolygon)) {
+          return 'stone';
+        }
+      }
       // Boardwalk beside pond inside sunken B1 basin
       if (x >= boardwalkZone.minX && x <= boardwalkZone.maxX &&
           z >= boardwalkZone.minZ && z <= boardwalkZone.maxZ) {
@@ -949,6 +1536,50 @@ window.BeiyanApp = window.BeiyanApp || {};
       if (samplePlinthStair(x, z, 0.2, 0.2, 0.2)) {
         return 'stone';
       }
+      // Sports courts & shuttle bus parking lot
+      for (let i = 0; i < sportsCourtsMeta.length; i++) {
+        const sc = sportsCourtsMeta[i];
+        const bb = sc.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, sc.polygon)) {
+          return sc.sport === 'football' ? 'turf' : 'court';
+        }
+      }
+      if (busLotMeta) {
+        const bb = busLotMeta.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, busLotMeta.polygon)) {
+          return 'asphalt';
+        }
+      }
+      for (let i = 0; i < surfaceParkingMeta.length; i++) {
+        const sp = surfaceParkingMeta[i];
+        const bb = sp.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, sp.polygon)) {
+          return 'asphalt';
+        }
+      }
+      if (findPavilionAt(x, z)) {
+        return 'stone';
+      }
+      for (let i = 0; i < corridorMeta.length; i++) {
+        const cr = corridorMeta[i];
+        const bb = cr.bbox;
+        if (x >= bb.minX && x <= bb.maxX && z >= bb.minZ && z <= bb.maxZ && pointInPolygon(x, z, cr.polygon)) {
+          return 'stone';
+        }
+      }
+      // Curved stone park footpaths (including Q16-bridge-Q13 approaches & Central Park paths)
+      if (isOnParkPath(x, z, 0.15)) {
+        return 'stone';
+      }
+      // Named hardscape plazas (J-zone Q9 south, Q10/Q11 courtyard, K-north garden circle, Q27, K-EXH, SE-A/SE-B)
+      const plHit = findPlazaAt(x, z);
+      if (plHit) {
+        if (plHit.style === 'roundabout' && plHit.islandRadius && plHit.center
+          && Math.hypot(x - plHit.center[0], z - plHit.center[1]) <= plHit.islandRadius - 0.15) {
+          return 'grass';
+        }
+        return 'stone';
+      }
       // Roads
       for (let i = 0; i < allRoads.length; i++) {
         const r = allRoads[i];
@@ -960,6 +1591,10 @@ window.BeiyanApp = window.BeiyanApp || {};
             return r.type === 'footway' ? 'stone' : 'asphalt';
           }
         }
+      }
+      // Restored Q13-Q16 creek woodland corridor -> natural grass (when not on paths/bridge)
+      if (x >= -53 && x <= 6 && z >= -146 && z <= -81) {
+        return 'grass';
       }
       // Central parks
       for (let i = 0; i < parkMeta.length; i++) {
@@ -1034,12 +1669,55 @@ window.BeiyanApp = window.BeiyanApp || {};
     }
 
     /* Determine human-readable current campus zone for HUD pill */
-    function getLocationInfo(x, z) {
+    function getLocationInfo(x, z, y) {
       const strictParcel = getStrictParcelId(x, z);
       const zoneGroup = strictParcel || 'outer';
 
-      // When outside all campus parcels (M / K / J), prioritize external municipal roads
+      // Sports courts & Huawei shuttle bus parking lot (high priority, spans M-south & SE-B)
+      for (let i = 0; i < sportsCourtsMeta.length; i++) {
+        const sc = sportsCourtsMeta[i];
+        const bb = sc.bbox;
+        if (x >= bb.minX - 6 && x <= bb.maxX + 6 && z >= bb.minZ - 6 && z <= bb.maxZ + 6) {
+          if (pointInPolygon(x, z, sc.polygon) || distToPolygonEdges(x, z, sc.polygon) < 5) {
+            return {
+              title: sc.name,
+              zone: 'sports',
+              zoneGroup: sc.zone === 'M' ? 'M' : 'outer',
+              nearPark: true,
+            };
+          }
+        }
+      }
+      if (busLotMeta) {
+        const bb = busLotMeta.bbox;
+        if (x >= bb.minX - 5 && x <= bb.maxX + 5 && z >= bb.minZ - 5 && z <= bb.maxZ + 5) {
+          if (pointInPolygon(x, z, busLotMeta.polygon) || distToPolygonEdges(x, z, busLotMeta.polygon) < 4) {
+            return {
+              title: busLotMeta.name || '华为员工班车停车场',
+              zone: 'buslot',
+              zoneGroup: 'outer',
+              nearPark: false,
+            };
+          }
+        }
+      }
+
+      // When outside all campus parcels (M / K / J), check canals & external municipal roads
       if (!strictParcel) {
+        for (let i = 0; i < canalMeta.length; i++) {
+          const cn = canalMeta[i];
+          const bb = cn.bbox;
+          if (x >= bb.minX - 30 && x <= bb.maxX + 30 && z >= bb.minZ - 30 && z <= bb.maxZ + 30) {
+            if (distToPolygonEdges(x, z, cn.polygon) < 26) {
+              return {
+                title: cn.id === 'CANAL_JINGMI' ? '京密引水渠 · 滨河绿岸' : cn.name,
+                zone: 'canal',
+                zoneGroup: 'outer',
+                nearPark: true,
+              };
+            }
+          }
+        }
         const extRoad = findNearestNamedRoad(x, z, 22);
         if (extRoad) {
           return {
@@ -1050,6 +1728,40 @@ window.BeiyanApp = window.BeiyanApp || {};
             roadNote: getExternalRoadNote(extRoad.name, x, z),
             nearPark: false,
           };
+        }
+      }
+
+      // Q13-Q16 arched creek footbridge (high priority when walking on or beside bridge)
+      const brLoc = sampleBridge(x, z, 3.2, 2.2);
+      if (brLoc) {
+        return {
+          title: brLoc.bridge.name || 'Q13-Q16 溪上小桥',
+          zone: 'bridge',
+          zoneGroup: brLoc.bridge.zone || 'M',
+          nearPark: true,
+        };
+      }
+
+      // SE-A <-> SE-B enclosed skybridge corridor (only when elevation matches skybridge floor level, not ground below)
+      if (typeof y === 'number' && !Number.isNaN(y)) {
+        const skyList = data.skybridges || [];
+        for (let i = 0; i < skyList.length; i++) {
+          const sb = skyList[i];
+          if (!sb.start || !sb.end) continue;
+          const floorY = typeof sb.floorY === 'number' ? sb.floorY : 9.0;
+          const deckH = typeof sb.height === 'number' ? sb.height : 4.2;
+          const cx = (sb.start[0] + sb.end[0]) * 0.5;
+          const cz = (sb.start[1] + sb.end[1]) * 0.5;
+          const deckWorldY = getDemHeight(cx, cz) + floorY;
+          if (y >= deckWorldY - 1.5 && y <= deckWorldY + deckH + 1.0
+            && distToSegment(x, z, sb.start[0], sb.start[1], sb.end[0], sb.end[1]) < 9.5) {
+            return {
+              title: sb.name || '东南研发楼 · 空中连廊',
+              zone: 'skybridge',
+              zoneGroup: sb.zone || 'M',
+              nearPark: false,
+            };
+          }
         }
       }
 
@@ -1077,14 +1789,15 @@ window.BeiyanApp = window.BeiyanApp || {};
       if (x >= 38 && x <= 74 && z >= -20 && z <= -4) {
         return { title: '华为 Q13 · 1F 正门广场', zone: 'terrace', zoneGroup: 'M', nearPark: false };
       }
-      if (Math.hypot(x + 201, z + 98) < 16) {
+      // Q27 shifted +7.2m south to align with satellite footprint
+      if (Math.hypot(x + 201, z + 90.8) < 16) {
         return { title: '华为 Q27 · 1F 咖啡厅', zone: 'q27cafe', zoneGroup: 'M', nearPark: false };
       }
-      if (Math.hypot(x + 226, z + 48) < 16) {
+      if (Math.hypot(x + 226, z + 40.8) < 16) {
         return { title: '华为 Q27 · 1F 图书馆', zone: 'q27lib', zoneGroup: 'M', nearPark: false };
       }
       if (x >= -15 && x <= 95 && z >= -364 && z <= -324) {
-        return { title: '华为北京会展中心 · 前广场', zone: 'plaza', zoneGroup: 'K', nearPark: false };
+        return { title: '华为北京会展中心 · 前广场', zone: 'plaza', zoneGroup: 'K', nearPark: false, plazaNote: '华为北京会展中心 · 南侧迎宾广场' };
       }
 
       // Inside hollow inner courtyard OR under building colonnade / overhang
@@ -1104,6 +1817,66 @@ window.BeiyanApp = window.BeiyanApp || {};
             return { title: b.name + ' · 底层柱廊', zone: 'colonnade', zoneGroup: b.zone, nearPark: false };
           }
         }
+      }
+
+      // Named Plazas (K-north garden plazas, J-zone Q9 south grand plaza, Q10/Q11 courtyard plaza, etc.)
+      const plLoc = findPlazaAt(x, z);
+      if (plLoc) {
+        if (plLoc.id === 'PLAZA_K_NORTH_GARDEN' || plLoc.id === 'PLAZA_K_NORTH_FORECOURT') {
+          return {
+            title: 'K区北侧园林 · ' + (plLoc.id === 'PLAZA_K_NORTH_GARDEN' ? '圆形园林广场' : '主楼前庭广场'),
+            zone: 'garden',
+            zoneGroup: 'K',
+            nearPark: true,
+          };
+        }
+        if (plLoc.id === 'PLAZA_J_Q9_SOUTH') {
+          return {
+            title: 'J区 Q9 · 南侧大广场',
+            zone: 'plaza',
+            zoneGroup: 'J',
+            nearPark: false,
+            plazaNote: 'J区 · Q9 餐厅综合楼南侧开阔石材广场',
+          };
+        }
+        if (plLoc.id === 'PLAZA_M_Q10_Q11') {
+          return {
+            title: 'Q10 / Q11 · 东翼庭院广场',
+            zone: 'plaza',
+            zoneGroup: 'M',
+            nearPark: false,
+            plazaNote: 'M区 · S 形白色石材庭院广场',
+          };
+        }
+        if (plLoc.id === 'PLAZA_M_Q27_ROUNDABOUT') {
+          return {
+            title: 'Q27 · 南侧景观环岛',
+            zone: 'plaza',
+            zoneGroup: 'M',
+            nearPark: true,
+            plazaNote: 'M区 · 西门景观环岛与主入口广场',
+          };
+        }
+        return {
+          title: plLoc.name,
+          zone: 'plaza',
+          zoneGroup: plLoc.zone || zoneGroup,
+          nearPark: false,
+          plazaNote: (plLoc.zone === 'K' ? 'K区 · ' : (plLoc.zone === 'J' ? 'J区 · ' : 'M区 · ')) + '硬质石材铺装广场',
+        };
+      }
+
+      // Q13-Q16 S-shaped creek corridor (when walking along the creek banks in the restored woodland)
+      if (creekOuterBBox && x >= creekOuterBBox.minX - 15 && x <= creekOuterBBox.maxX + 15 &&
+          z >= creekOuterBBox.minZ - 15 && z <= creekOuterBBox.maxZ + 15) {
+        if (distToPolygonEdges(x, z, data.creek.outer) < 14) {
+          return { title: data.creek.name || 'Q13-Q16 景观小溪', zone: 'creek', zoneGroup: 'M', nearPark: true };
+        }
+      }
+
+      // K-zone north garden complex general grounds (inside north ring road)
+      if (zoneGroup === 'K' && x >= -40 && x <= 125 && z >= -668 && z <= -530) {
+        return { title: 'K区北侧园林 · 接待建筑群', zone: 'garden', zoneGroup: 'K', nearPark: true };
       }
 
       // Central pond waterside
@@ -1167,11 +1940,109 @@ window.BeiyanApp = window.BeiyanApp || {};
       return { title: fallbackTitle, zone: 'campus', zoneGroup, nearPark: true };
     }
 
-    /* Check if point is clear of buildings/water (used for tree/lamp placement) */
+    /* Check if point is clear of buildings/water/creek/bridges/canals/plazas/sports/aux/canopies (used for tree/lamp placement) */
     function isClearOfBuildingsAndWater(x, z, margin) {
       const m = margin || 2.0;
       if (data.water) {
         if (pointInPolygon(x, z, data.water.outer) || distToPolygonEdges(x, z, data.water.outer) < m) {
+          return false;
+        }
+      }
+      if (creekOuterBBox && x >= creekOuterBBox.minX - m && x <= creekOuterBBox.maxX + m &&
+          z >= creekOuterBBox.minZ - m && z <= creekOuterBBox.maxZ + m) {
+        if (pointInPolygon(x, z, data.creek.outer) || distToPolygonEdges(x, z, data.creek.outer) < Math.min(m, 2.2)) {
+          return false;
+        }
+      }
+      if (sampleBridge(x, z, Math.min(m, 2.5), Math.min(m, 2.2))) {
+        return false;
+      }
+      if (isOnParkPath(x, z, Math.min(m, 1.3))) {
+        return false;
+      }
+      for (let i = 0; i < canalMeta.length; i++) {
+        const cn = canalMeta[i];
+        const bb = cn.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, cn.polygon) || distToPolygonEdges(x, z, cn.polygon) < m) {
+          return false;
+        }
+      }
+      for (let i = 0; i < gardenPondsMeta.length; i++) {
+        const gp = gardenPondsMeta[i];
+        const bb = gp.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, gp.polygon) || distToPolygonEdges(x, z, gp.polygon) < Math.min(m, 2.2)) {
+          return false;
+        }
+      }
+      for (let i = 0; i < surfaceParkingMeta.length; i++) {
+        const sp = surfaceParkingMeta[i];
+        const bb = sp.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, sp.polygon) || distToPolygonEdges(x, z, sp.polygon) < Math.min(m, 2.0)) {
+          return false;
+        }
+      }
+      for (let i = 0; i < corridorMeta.length; i++) {
+        const cr = corridorMeta[i];
+        const bb = cr.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, cr.polygon) || distToPolygonEdges(x, z, cr.polygon) < Math.min(m, 2.0)) {
+          return false;
+        }
+      }
+      const pMargin = Math.min(m, 1.6);
+      for (let i = 0; i < plazaMeta.length; i++) {
+        const pl = plazaMeta[i];
+        const bb = pl.bbox;
+        if (x < bb.minX - pMargin || x > bb.maxX + pMargin || z < bb.minZ - pMargin || z > bb.maxZ + pMargin) continue;
+        if (pl.style === 'roundabout' && pl.islandRadius && pl.center
+          && Math.hypot(x - pl.center[0], z - pl.center[1]) < pl.islandRadius - 1.5) {
+          continue;
+        }
+        if (pointInPolygon(x, z, pl.polygon) || distToPolygonEdges(x, z, pl.polygon) < pMargin) {
+          return false;
+        }
+      }
+      const sMargin = Math.min(m, 2.2);
+      for (let i = 0; i < sportsCourtsMeta.length; i++) {
+        const sc = sportsCourtsMeta[i];
+        const bb = sc.bbox;
+        if (x < bb.minX - sMargin || x > bb.maxX + sMargin || z < bb.minZ - sMargin || z > bb.maxZ + sMargin) continue;
+        if (pointInPolygon(x, z, sc.polygon) || distToPolygonEdges(x, z, sc.polygon) < sMargin) {
+          return false;
+        }
+      }
+      if (busLotMeta) {
+        const bb = busLotMeta.bbox;
+        if (x >= bb.minX - sMargin && x <= bb.maxX + sMargin && z >= bb.minZ - sMargin && z <= bb.maxZ + sMargin) {
+          if (pointInPolygon(x, z, busLotMeta.polygon) || distToPolygonEdges(x, z, busLotMeta.polygon) < sMargin) {
+            return false;
+          }
+        }
+      }
+      for (let i = 0; i < auxMeta.length; i++) {
+        const aux = auxMeta[i];
+        const bb = aux.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, aux.polygon) || distToPolygonEdges(x, z, aux.polygon) < m) {
+          return false;
+        }
+      }
+      for (let i = 0; i < canopyMeta.length; i++) {
+        const gc = canopyMeta[i];
+        const bb = gc.bbox;
+        if (x < bb.minX - m || x > bb.maxX + m || z < bb.minZ - m || z > bb.maxZ + m) continue;
+        if (pointInPolygon(x, z, gc.polygon) || distToPolygonEdges(x, z, gc.polygon) < m) {
+          return false;
+        }
+      }
+      for (let i = 0; i < krdBasinsMeta.length; i++) {
+        const cb = krdBasinsMeta[i];
+        const bb = cb.bbox;
+        if (x < bb.minX - 1.5 || x > bb.maxX + 1.5 || z < bb.minZ - 1.5 || z > bb.maxZ + 1.5) continue;
+        if (pointInPolygon(x, z, cb.waterPolygon) || distToPolygonEdges(x, z, cb.waterPolygon) < 1.5) {
           return false;
         }
       }

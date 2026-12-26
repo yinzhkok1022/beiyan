@@ -62,8 +62,8 @@ window.BeiyanApp = window.BeiyanApp || {};
     let lastPz = (data.meta && data.meta.spawn) ? data.meta.spawn.z : 0;
     let lastPyaw = (data.meta && data.meta.spawn) ? (data.meta.spawn.yaw || 0) : 0;
 
-    // Full-campus world coordinate window (real OSM bounds spanning Q + K + J zones, ~1120m x 1080m)
-    const BIG_BOUNDS = { minX: -685, maxX: 435, minZ: -755, maxZ: 325 };
+    // Full-campus world coordinate window (real OSM bounds spanning M + K + J + south sports/canal & east context, 1200m x 1175m)
+    const BIG_BOUNDS = { minX: -700, maxX: 500, minZ: -745, maxZ: 430 };
     // Local player-following minimap window (440m x 330m, crisp 4:3 radar clarity!)
     const MINI_HALF_W = 220;
     const MINI_HALF_H = 165;
@@ -126,23 +126,227 @@ window.BeiyanApp = window.BeiyanApp || {};
         ctx.fill();
       });
 
+      const scaleX = w / (bounds.maxX - bounds.minX);
+      const scaleZ = h / (bounds.maxZ - bounds.minZ);
+      const scaleAvg = (scaleX + scaleZ) * 0.5;
+
+      // Helper to trace a world XZ polygon onto the canvas
+      const tracePoly = (poly) => {
+        ctx.beginPath();
+        for (let i = 0; i < poly.length; i++) {
+          const [sx, sy] = worldToCanvas(poly[i][0], poly[i][1], w, h, bounds);
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+      };
+
+      // Hardscape plazas (J-zone Q9 south, M-zone Q10/Q11 S-courtyard, Q27 surround & roundabout, K-EXH & K-north garden, SE-A/B aprons)
+      (data.plazas || []).forEach((pl) => {
+        if (!pl.polygon || pl.polygon.length < 3) return;
+        tracePoly(pl.polygon);
+        ctx.fillStyle = isNight
+          ? (isWinter ? '#2b394b' : '#253244')
+          : (isWinter ? '#e9eef4' : (pl.color || '#d8d4ca'));
+        ctx.fill();
+        ctx.strokeStyle = isNight ? 'rgba(110,136,168,0.45)' : 'rgba(130,124,112,0.42)';
+        ctx.lineWidth = detailed ? 0.9 : 0.65;
+        ctx.stroke();
+
+        // Landscaped center island for Q27 roundabout
+        if (pl.style === 'roundabout' && pl.islandRadius && pl.center) {
+          const [cx, cy] = worldToCanvas(pl.center[0], pl.center[1], w, h, bounds);
+          const rx = pl.islandRadius * scaleX;
+          const ry = pl.islandRadius * scaleZ;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, Math.max(1.5, rx), Math.max(1.5, ry), 0, 0, Math.PI * 2);
+          ctx.fillStyle = isNight ? (isWinter ? '#25384c' : '#1c3a2b') : (isWinter ? '#e2ecf5' : '#9cc788');
+          ctx.fill();
+        }
+      });
+
+      // M-south Huawei Shuttle Bus Parking Lot & Sports Complex (football / basketball / tennis + SE-B blue court)
+      if (data.sportsAndBus) {
+        const busLot = data.sportsAndBus.busLot;
+        if (busLot && busLot.polygon && busLot.polygon.length >= 3) {
+          tracePoly(busLot.polygon);
+          ctx.fillStyle = isNight ? '#242d3b' : (isWinter ? '#bcc5cf' : '#9da5ae');
+          ctx.fill();
+          ctx.strokeStyle = isNight ? '#3c4b61' : '#707882';
+          ctx.lineWidth = detailed ? 1.0 : 0.7;
+          ctx.stroke();
+          // Subtle parked shuttle bus row ticks
+          if (busLot.busRows && busLot.busRows.length) {
+            ctx.strokeStyle = isNight ? 'rgba(210,224,240,0.45)' : 'rgba(255,255,255,0.72)';
+            ctx.lineWidth = detailed ? 1.4 : 1.0;
+            busLot.busRows.forEach((row) => {
+              const [x1, y1] = worldToCanvas(row.start[0], row.start[1], w, h, bounds);
+              const [x2, y2] = worldToCanvas(row.end[0], row.end[1], w, h, bounds);
+              ctx.save();
+              ctx.setLineDash([detailed ? 2.4 : 1.8, detailed ? 2.2 : 1.8]);
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x2, y2);
+              ctx.stroke();
+              ctx.restore();
+            });
+          }
+        }
+
+        (data.sportsAndBus.courts || []).forEach((ct) => {
+          if (!ct.polygon || ct.polygon.length < 3) return;
+          tracePoly(ct.polygon);
+          if (isNight) {
+            ctx.fillStyle = ct.sport === 'tennis'
+              ? '#4b335c'
+              : (ct.id === 'COURT_SEB_BASKETBALL' ? '#1c4478' : (ct.sport === 'football' ? '#1d542d' : '#295734'));
+          } else {
+            ctx.fillStyle = ct.color || (ct.sport === 'tennis' ? '#7a528a' : (ct.sport === 'football' ? '#2e8b44' : '#4a8a56'));
+          }
+          ctx.fill();
+          ctx.strokeStyle = isNight ? 'rgba(220,235,248,0.68)' : 'rgba(255,255,255,0.88)';
+          ctx.lineWidth = detailed ? 1.0 : 0.8;
+          ctx.stroke();
+
+          // Subtle center-line court marking
+          if (ct.polygon.length >= 4) {
+            const p0 = ct.polygon[0], p1 = ct.polygon[1], p2 = ct.polygon[2], p3 = ct.polygon[3];
+            const d01 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+            const d12 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+            const ma = d01 >= d12
+              ? [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5]
+              : [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5];
+            const mb = d01 >= d12
+              ? [(p2[0] + p3[0]) * 0.5, (p2[1] + p3[1]) * 0.5]
+              : [(p3[0] + p0[0]) * 0.5, (p3[1] + p0[1]) * 0.5];
+            const [ax, ay] = worldToCanvas(ma[0], ma[1], w, h, bounds);
+            const [bx, by] = worldToCanvas(mb[0], mb[1], w, h, bounds);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = isNight ? 'rgba(220,235,248,0.42)' : 'rgba(255,255,255,0.62)';
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+          }
+        });
+      }
+
+      // SE-A / SE-B west roadside surface parking rows
+      (data.surfaceParking || []).forEach((sp) => {
+        if (!sp.polygon || sp.polygon.length < 3) return;
+        tracePoly(sp.polygon);
+        ctx.fillStyle = isNight ? '#242d3b' : (isWinter ? '#bcc5cf' : '#9aa3ac');
+        ctx.fill();
+        ctx.strokeStyle = isNight ? '#3c4b61' : '#707882';
+        ctx.lineWidth = detailed ? 0.9 : 0.65;
+        ctx.stroke();
+        if (sp.stallStart && sp.stallEnd) {
+          const [x1, y1] = worldToCanvas(sp.stallStart[0], sp.stallStart[1], w, h, bounds);
+          const [x2, y2] = worldToCanvas(sp.stallEnd[0], sp.stallEnd[1], w, h, bounds);
+          ctx.save();
+          ctx.strokeStyle = isNight ? 'rgba(210,224,240,0.52)' : 'rgba(255,255,255,0.78)';
+          ctx.lineWidth = detailed ? 1.1 : 0.8;
+          ctx.setLineDash([detailed ? 1.8 : 1.4, detailed ? 2.0 : 1.6]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+
+      // Canals & perimeter waterways (Jing-Mi Waterduct & NW Daoxianghu lake corner)
+      (data.canals || []).forEach((cn) => {
+        if (!cn.polygon || cn.polygon.length < 3) return;
+        tracePoly(cn.polygon);
+        ctx.fillStyle = isNight ? '#143d59' : (isWinter ? '#84b4cf' : '#52a1c9');
+        ctx.fill();
+        ctx.strokeStyle = isNight ? '#2a6085' : '#317699';
+        ctx.lineWidth = detailed ? 1.3 : 1.0;
+        ctx.stroke();
+      });
+
+      // Ornamental garden ponds (K-north courtyard water features & East context water garden)
+      (data.gardenPonds || []).forEach((gp) => {
+        if (!gp.polygon || gp.polygon.length < 3) return;
+        tracePoly(gp.polygon);
+        ctx.fillStyle = isNight ? '#174566' : (isWinter ? '#8ab5ce' : '#58a3c9');
+        ctx.fill();
+        ctx.strokeStyle = isNight ? '#2e6488' : '#3b7d9e';
+        ctx.lineWidth = detailed ? 0.95 : 0.75;
+        ctx.stroke();
+      });
+
+      // Central Park S-shaped landscape streams / pebble swales
+      (data.parkStreams || []).forEach((st) => {
+        if (!st.polygon || st.polygon.length < 3) return;
+        tracePoly(st.polygon);
+        const isSwale = st.style === 'pebble-swale';
+        ctx.fillStyle = isSwale
+          ? (isNight ? '#243a47' : (isWinter ? '#cddae3' : '#96c0cc'))
+          : (isNight ? '#1b4a68' : (isWinter ? '#9bc2d9' : '#6cb4d4'));
+        ctx.fill();
+        ctx.strokeStyle = isNight ? 'rgba(65,126,162,0.55)' : 'rgba(61,129,163,0.48)';
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+      });
+
       // Central pond
       if (data.water) {
-        ctx.beginPath();
-        data.water.outer.forEach((p, i) => {
-          const [sx, sy] = worldToCanvas(p[0], p[1], w, h, bounds);
-          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-        });
-        ctx.closePath();
-        ctx.fillStyle = isNight ? '#1a4c6e' : '#63add1';
+        tracePoly(data.water.outer);
+        ctx.fillStyle = isNight ? '#1a4c6e' : (isWinter ? '#8bb8d1' : '#63add1');
         ctx.fill();
         ctx.strokeStyle = isNight ? '#356f96' : '#3d81a3';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
 
+      // Q13-Q16 S-shaped creek extending north from the central pond
+      if (data.creek && data.creek.outer && data.creek.outer.length >= 3) {
+        tracePoly(data.creek.outer);
+        ctx.fillStyle = isNight ? '#1a4c6e' : (isWinter ? '#8bb8d1' : '#63add1');
+        ctx.fill();
+        ctx.strokeStyle = isNight ? '#356f96' : '#3d81a3';
+        ctx.lineWidth = detailed ? 0.95 : 0.85;
+        ctx.stroke();
+      }
+
+      // K-RD interior sunken garden & water courtyard basins
+      data.buildings.forEach((b) => {
+        (b.courtyardBasins || []).forEach((cb) => {
+          if (cb.gardenPolygon && cb.gardenPolygon.length >= 3) {
+            tracePoly(cb.gardenPolygon);
+            ctx.fillStyle = isNight ? '#1b3529' : (isWinter ? '#dce7f0' : '#a9cf96');
+            ctx.fill();
+          }
+          if (cb.waterPolygon && cb.waterPolygon.length >= 3) {
+            tracePoly(cb.waterPolygon);
+            ctx.fillStyle = isNight ? '#174566' : (isWinter ? '#8ab5ce' : '#58a3c9');
+            ctx.fill();
+            ctx.strokeStyle = isNight ? '#2e6488' : '#3b7d9e';
+            ctx.lineWidth = 0.65;
+            ctx.stroke();
+          }
+        });
+      });
+
+      // Curved stone park footpaths (Q16-bridge-Q13 approaches, Q16-Q14 north path, Central Park paths, K-north garden loop)
+      (data.parkPaths || []).forEach((pp) => {
+        if (!pp.points || pp.points.length < 2) return;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        pp.points.forEach((p, i) => {
+          const [sx, sy] = worldToCanvas(p[0], p[1], w, h, bounds);
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = isNight ? '#3a495c' : (isWinter ? '#d5dde6' : '#e0d9c8');
+        ctx.lineWidth = Math.max(detailed ? 1.5 : 1.2, (pp.width || 2.4) * scaleAvg);
+        ctx.stroke();
+        ctx.restore();
+      });
+
       // Roads (draw internal campus roads first, then external municipal roads with crisp casing)
-      const scaleX = w / (bounds.maxX - bounds.minX);
       const internalRoads = [];
       const externalRoads = [];
       data.roads.forEach((r) => {
@@ -180,28 +384,78 @@ window.BeiyanApp = window.BeiyanApp || {};
         return isNight ? '#3d5575' : '#fffdf4';
       }, detailed ? 2.2 : 1.8);
 
+      // Arched footbridges over creek (drawn AFTER creek & roads so they clearly span over water!)
+      (data.bridges || []).forEach((br) => {
+        const [x1, y1] = worldToCanvas(br.start[0], br.start[1], w, h, bounds);
+        const [x2, y2] = worldToCanvas(br.end[0], br.end[1], w, h, bounds);
+        const deckW = Math.max(detailed ? 3.4 : 2.8, (br.width || 2.8) * scaleAvg);
+        ctx.save();
+        ctx.lineCap = 'butt';
+        // Dark timber/stone side railing casing
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = isNight ? '#4f3a27' : '#6b4c30';
+        ctx.lineWidth = deckW + 2.0;
+        ctx.stroke();
+        // Warm timber/stone bridge deck
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = isNight ? '#b58b5c' : '#d4a66e';
+        ctx.lineWidth = deckW;
+        ctx.stroke();
+        ctx.restore();
+      });
+
       // Context buildings (faint)
       (data.contextBuildings || []).forEach((cb) => {
-        ctx.beginPath();
-        cb.polygon.forEach((p, i) => {
-          const [sx, sy] = worldToCanvas(p[0], p[1], w, h, bounds);
-          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-        });
-        ctx.closePath();
+        tracePoly(cb.polygon);
         ctx.fillStyle = isNight ? '#1d293b' : '#cbd1d6';
         ctx.fill();
       });
 
-      // Skybridges
-      (data.skybridges || []).forEach((sb) => {
-        const [x1, y1] = worldToCanvas(sb.start[0], sb.start[1], w, h, bounds);
-        const [x2, y2] = worldToCanvas(sb.end[0], sb.end[1], w, h, bounds);
-        ctx.strokeStyle = isNight ? '#4fa2d4' : '#3a7da6';
-        ctx.lineWidth = detailed ? 3.5 : 2.2;
-        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      // Curved translucent glass underground garage ramp canopies
+      (data.garageCanopies || []).forEach((gc) => {
+        if (!gc.polygon || gc.polygon.length < 3) return;
+        tracePoly(gc.polygon);
+        ctx.fillStyle = isNight ? 'rgba(62,146,176,0.68)' : 'rgba(84,178,198,0.74)';
+        ctx.fill();
+        ctx.strokeStyle = isNight ? '#78c9e0' : '#35889c';
+        ctx.lineWidth = detailed ? 0.9 : 0.7;
+        ctx.stroke();
       });
 
-      // Core Huawei buildings (supports hollow courtyards via evenodd fill rule!)
+      // Auxiliary structures (gatehouse, courtyard pavilion, 4-bay substation, utility building, chiller yards)
+      (data.auxStructures || []).forEach((aux) => {
+        if (!aux.polygon || aux.polygon.length < 3) return;
+        tracePoly(aux.polygon);
+        if (aux.style === 'pitched-gatehouse' || aux.style === 'pavilion') {
+          ctx.fillStyle = isNight ? '#7a4d3c' : '#b87c63';
+          ctx.strokeStyle = isNight ? '#a87560' : '#6e4535';
+        } else if (aux.style === 'chiller-yard') {
+          ctx.fillStyle = isNight ? '#2d3d4e' : '#96a4b0';
+          ctx.strokeStyle = isNight ? '#58718a' : '#586775';
+        } else {
+          ctx.fillStyle = isNight ? '#35485c' : '#aeb9c2';
+          ctx.strokeStyle = isNight ? '#607a94' : '#647380';
+        }
+        ctx.fill();
+        ctx.lineWidth = detailed ? 0.95 : 0.75;
+        ctx.stroke();
+        // Attached covered corridor wings (e.g. Q10/Q11 west entrance gallery)
+        (aux.corridors || []).forEach((cr) => {
+          if (!cr.polygon || cr.polygon.length < 3) return;
+          tracePoly(cr.polygon);
+          ctx.fillStyle = isNight ? '#7a4d3c' : '#b87c63';
+          ctx.strokeStyle = isNight ? '#a87560' : '#6e4535';
+          ctx.fill();
+          ctx.lineWidth = detailed ? 0.85 : 0.65;
+          ctx.stroke();
+        });
+      });
+
+      // Core Huawei buildings (supports hollow courtyards including SE-A via evenodd fill rule!)
       data.buildings.forEach((b) => {
         ctx.beginPath();
         b.polygon.forEach((p, i) => {
@@ -221,6 +475,8 @@ window.BeiyanApp = window.BeiyanApp || {};
           ctx.fillStyle = isNight ? '#87513c' : '#c98a6f';
         } else if (b.type === 'exhibition') {
           ctx.fillStyle = isNight ? '#2f5a7a' : '#4a7596';
+        } else if (b.type === 'garden-hall' || b.type === 'garden-pavilion') {
+          ctx.fillStyle = isNight ? '#7d4c3b' : '#b87559';
         } else {
           ctx.fillStyle = isNight ? '#3a5570' : '#6f8ea6';
         }
@@ -229,24 +485,85 @@ window.BeiyanApp = window.BeiyanApp || {};
         ctx.lineWidth = detailed ? 1.3 : 1.0;
         ctx.stroke();
 
+        // Subtle solar photovoltaic roof hint on SE-B
+        if (b.hasSolarRoof && b.solarRoof) {
+          const sr = b.solarRoof;
+          const [sx1, sy1] = worldToCanvas(sr.minX, sr.minZ, w, h, bounds);
+          const [sx2, sy2] = worldToCanvas(sr.maxX, sr.maxZ, w, h, bounds);
+          ctx.fillStyle = isNight ? 'rgba(32,68,118,0.65)' : 'rgba(35,76,128,0.42)';
+          ctx.fillRect(sx1, sy1, sx2 - sx1, sy2 - sy1);
+          ctx.strokeStyle = isNight ? 'rgba(130,178,230,0.45)' : 'rgba(215,232,248,0.55)';
+          ctx.lineWidth = 0.6;
+          ctx.strokeRect(sx1, sy1, sx2 - sx1, sy2 - sy1);
+        }
+
         // Building label
         const [cx, cy] = worldToCanvas(b.center[0], b.center[1], w, h, bounds);
         if (cx > -20 && cx < w + 20 && cy > -15 && cy < h + 15) {
           ctx.fillStyle = '#ffffff';
+          const isSmallGarden = b.type === 'garden-pavilion';
           ctx.font = detailed
-            ? 'bold 11px "Microsoft YaHei", system-ui, sans-serif'
-            : 'bold 9.5px "Microsoft YaHei", system-ui, sans-serif';
+            ? (isSmallGarden ? 'bold 9px "Microsoft YaHei", system-ui, sans-serif' : 'bold 10.5px "Microsoft YaHei", system-ui, sans-serif')
+            : (isSmallGarden ? 'bold 8px "Microsoft YaHei", system-ui, sans-serif' : 'bold 9.5px "Microsoft YaHei", system-ui, sans-serif');
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           if (b.shortName.length >= 6) {
             const mid = Math.ceil(b.shortName.length / 2);
-            const lh = detailed ? 13 : 11;
+            const lh = detailed ? 12 : 11;
             ctx.fillText(b.shortName.slice(0, mid), cx, cy - lh * 0.5);
             ctx.fillText(b.shortName.slice(mid), cx, cy + lh * 0.5);
           } else {
             ctx.fillText(b.shortName, cx, cy);
           }
         }
+      });
+
+      // Enclosed Skybridges (drawn AFTER buildings so SE-A <-> SE-B glass skybridge clearly spans rooftops!)
+      (data.skybridges || []).forEach((sb) => {
+        const [x1, y1] = worldToCanvas(sb.start[0], sb.start[1], w, h, bounds);
+        const [x2, y2] = worldToCanvas(sb.end[0], sb.end[1], w, h, bounds);
+        const sbW = Math.max(detailed ? 3.8 : 2.8, (sb.width || 5.2) * scaleAvg);
+        ctx.save();
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = isNight ? '#1d3952' : '#264f6e';
+        ctx.lineWidth = sbW + 1.8;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = isNight ? '#63bce8' : '#58a8d6';
+        ctx.lineWidth = sbW;
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      // Campus Gate markers (all corrected gates oriented perpendicular to entry roadways)
+      (data.gates || []).forEach((gt) => {
+        if (!gt.pos) return;
+        const [gx, gy] = worldToCanvas(gt.pos[0], gt.pos[1], w, h, bounds);
+        if (gx < -12 || gx > w + 12 || gy < -12 || gy > h + 12) return;
+        const halfBar = Math.max(detailed ? 4.2 : 3.2, (gt.width || 14) * 0.5 * scaleAvg);
+        const ang = -(gt.rotY || 0);
+        const dx = Math.cos(ang) * halfBar;
+        const dy = Math.sin(ang) * halfBar;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx - dx, gy - dy);
+        ctx.lineTo(gx + dx, gy + dy);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = detailed ? 4.0 : 3.0;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(gx - dx, gy - dy);
+        ctx.lineTo(gx + dx, gy + dy);
+        ctx.strokeStyle = '#c7000b';
+        ctx.lineWidth = detailed ? 2.4 : 1.8;
+        ctx.stroke();
+        ctx.restore();
       });
 
       // External municipal road name labels (shown on BOTH expanded map and local minimap!)
@@ -296,11 +613,11 @@ window.BeiyanApp = window.BeiyanApp || {};
       if (detailed) {
         // Subtle Zone Badges (M / K / J)
         const zoneBadges = [
-          { text: 'M区 · 核心区', pos: [-30, 256] },
-          { text: '华为北京会展中心 · K区', pos: [148, -648] },
-          { text: 'J区 · 研发区', pos: [-355, -736] },
+          { text: 'M区 · 核心区', pos: [62, 248] },
+          { text: '华为北京会展中心 · K区', pos: [236, -646] },
+          { text: 'J区 · 研发区', pos: [-355, -726] },
         ];
-        ctx.font = '700 12px "Microsoft YaHei", system-ui, sans-serif';
+        ctx.font = '700 11.5px "Microsoft YaHei", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         zoneBadges.forEach((zb) => {
@@ -316,13 +633,27 @@ window.BeiyanApp = window.BeiyanApp || {};
 
         const labels = [
           { text: '中央水池', pos: [-36, -16], col: '#0f3c57' },
+          { text: '小溪·小桥', pos: [-26, -110], col: '#0f4c66' },
           { text: '中央公园', pos: [-88, 152], col: '#254a1f' },
+          { text: 'K北园林', pos: [50, -574], col: '#5c3c28' },
+          { text: 'Q9南广场', pos: [-436, -558], col: '#4a4337' },
+          { text: '班车停车场', pos: [-265, 255], col: '#2d3745' },
+          { text: '南侧运动场', pos: [-96, 345], col: '#184a26' },
+          { text: '京密引水渠', pos: [-330, 366], col: '#0b4466', ang: 0.28 },
         ];
-        ctx.font = '600 10.5px "Microsoft YaHei", system-ui, sans-serif';
+        ctx.font = '600 10px "Microsoft YaHei", system-ui, sans-serif';
         labels.forEach((lb) => {
           const [lx, ly] = worldToCanvas(lb.pos[0], lb.pos[1], w, h, bounds);
-          ctx.fillStyle = isNight ? 'rgba(225,235,248,0.86)' : lb.col;
-          ctx.fillText(lb.text, lx, ly);
+          ctx.save();
+          ctx.translate(lx, ly);
+          if (lb.ang) ctx.rotate(lb.ang);
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = isNight ? 'rgba(13,20,32,0.85)' : 'rgba(255,255,255,0.82)';
+          ctx.strokeText(lb.text, 0, 0);
+          ctx.fillStyle = isNight ? 'rgba(225,238,252,0.92)' : lb.col;
+          ctx.fillText(lb.text, 0, 0);
+          ctx.restore();
         });
 
         // Clickable landmark dots (highlight active filter zone)
@@ -616,14 +947,28 @@ window.BeiyanApp = window.BeiyanApp || {};
           ? ('外部道路 · ' + loc.title)
           : (zg === 'K'
             ? 'K区 · 局部地图'
-            : (zg === 'J' ? 'J区 · 局部地图' : (zg === 'M' ? 'M区 · 局部地图' : '外部路网 · 局部')));
+            : (zg === 'J' ? 'J区 · 局部地图' : ((zg === 'M' || loc.zone === 'buslot') ? 'M区 · 局部地图' : '外部路网 · 局部')));
       }
       if (loc.zone === 'colonnade') {
         elLocationSub.textContent = zPrefix + '底层架空柱廊 · 可自由穿行';
       } else if (loc.zone === 'courtyard') {
         elLocationSub.textContent = zPrefix + '建筑内庭院 · 绿化休憩区';
+      } else if (loc.zone === 'bridge') {
+        elLocationSub.textContent = 'M区 · 跨溪拱桥 · 连接 Q16 与 Q13 林荫步道';
+      } else if (loc.zone === 'creek') {
+        elLocationSub.textContent = 'M区 · Q13-Q16 林荫溪流 · 汇入中央下沉水池';
+      } else if (loc.zone === 'skybridge') {
+        elLocationSub.textContent = 'M区 · SE-A 与 SE-B 封闭式空中连廊';
+      } else if (loc.zone === 'garden') {
+        elLocationSub.textContent = 'K区 · 华为北京会展中心北侧园林建筑群';
+      } else if (loc.zone === 'sports') {
+        elLocationSub.textContent = '华为北京研究所 · 园区户外运动场地';
+      } else if (loc.zone === 'buslot') {
+        elLocationSub.textContent = 'M区南侧 · 华为通勤班车大巴停车场';
+      } else if (loc.zone === 'canal') {
+        elLocationSub.textContent = '园区外围 · 京密引水渠滨河水系景观带';
       } else if (loc.zone === 'plaza') {
-        elLocationSub.textContent = '华为北京会展中心 · 南侧迎宾广场';
+        elLocationSub.textContent = loc.plazaNote || '华为北京会展中心 · 南侧迎宾广场';
       } else if (loc.zone === 'stairs') {
         elLocationSub.textContent = 'M区 · 连通下沉 B1 滨水区与 1F 平地广场';
       } else if (loc.zone === 'terrace') {

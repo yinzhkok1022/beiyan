@@ -68,12 +68,13 @@ window.BeiyanApp = window.BeiyanApp || {};
     // Curated scenic walking loops strictly on open plazas, waterside boardwalk, courtyards & central park
     // Every segment is validated clear of building cores, water, sunken railings, flowerbeds & planters.
     const walkLoops = [
-      // 1. Sunken B1 Waterside Boardwalk -> South B1->1F Stairs -> 1F Plaza -> North Entry Steps Loop
+      // 1. Sunken B1 Waterside Boardwalk -> South B1->1F Stairs -> 1F Plaza -> Creek Footbridge -> North Entry Steps Loop
       {
         pts: [
           [-4.5, -86], [-4.5, -76], [-4.5, -62], [-4.5, -46], [6.5, -42],
           [6.5, -20], [6.5, -13], [46, -13], [46, -8.5], [18, -8.5], [-10, -11],
-          [-70, -14], [-72, -52], [-72, -79.2], [-54, -79.4], [-24, -84],
+          [-70, -14], [-72, -52], [-72, -79.4], [-52.5, -79.4], [-45, -83.6],
+          [-37, -85.6], [-23.4, -88.4], [-18.7, -88.3], [-14.0, -88.2], [-7.5, -88.0],
         ],
         count: 6,
       },
@@ -85,12 +86,12 @@ window.BeiyanApp = window.BeiyanApp || {};
         ],
         count: 4,
       },
-      // 3. Q15 / Q16 Courtyard & Pond North Promenade (via real NE & West courtyard openings)
+      // 3. Q15 / Q16 Courtyard & Pond North Promenade (clear of creek & Q16 south garage canopy)
       {
         pts: [
-          [-28, -86], [-52, -82], [-50, -104], [-50, -158], [-78, -162],
+          [-32, -87], [-52.5, -82.8], [-51, -104], [-51, -155.5], [-78, -162],
           [-114, -162], [-134, -148], [-134, -126], [-162, -126], [-162, -76],
-          [-74, -76], [-72, -79.2], [-54, -79.4],
+          [-126, -73], [-104, -74.2], [-74, -74.8], [-52.5, -77.5], [-45, -83.6],
         ],
         count: 5,
       },
@@ -144,6 +145,24 @@ window.BeiyanApp = window.BeiyanApp || {};
           [-330, -512],
         ],
         count: 4,
+      },
+      // 10. Scenic Q13-Q16 Creek Footbridge & Restored Woodland Loop (walks smoothly over arched bridge!)
+      {
+        pts: [
+          [-52.5, -82.8], [-45, -83.6], [-37, -85.6], [-29.5, -87.4],
+          [-23.4, -88.4], [-18.7, -88.3], [-14.0, -88.2], [-9.8, -87.8],
+          [-5, -88.5], [-4, -108], [-8, -130], [-10, -146.5],
+          [-22, -148.5], [-38, -152.5], [-53.5, -155.5], [-54, -128], [-53.5, -102],
+        ],
+        count: 4,
+      },
+      // 11. K-zone North Garden Complex Scenic Loop
+      {
+        pts: [
+          [44, -526], [26, -546], [18, -572], [24, -600],
+          [42, -614], [62, -614], [80, -598], [82, -570], [70, -544], [54, -526],
+        ],
+        count: 2,
       },
     ];
 
@@ -214,7 +233,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       }
     });
 
-    // 6 Scenic stationary / chatting visitors near the pond boardwalk, plaza & park
+    // 7 Scenic stationary / chatting visitors near the pond boardwalk, creek bridge, plaza & park
     const scenicSpots = [
       { pos: [-7.4, -46], yaw: Math.PI * 0.52 },   // Admiring pond from Q13 boardwalk
       { pos: [-7.4, -44.7], yaw: Math.PI * 0.42 }, // Companion chatting on boardwalk
@@ -222,6 +241,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       { pos: [1.5, -81], yaw: 2.6 },               // Chatting near Q13 entrance plaza
       { pos: [2.6, -80.2], yaw: -0.6 },            // Companion facing them
       { pos: [-78, 122], yaw: 1.2 },               // Relaxing in Central Park
+      { pos: [-25.5, -86.2], yaw: -1.45 },         // Admiring Q13-Q16 creek & arched footbridge
     ];
 
     scenicSpots.forEach((sp) => {

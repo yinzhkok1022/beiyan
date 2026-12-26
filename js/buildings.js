@@ -2,7 +2,19 @@
 window.BeiyanApp = window.BeiyanApp || {};
 
 (function () {
+  function signedAreaXZ(poly) {
+    if (!poly || poly.length < 3) return 0;
+    let a = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i];
+      const q = poly[(i + 1) % poly.length];
+      a += p[0] * q[1] - q[0] * p[1];
+    }
+    return a * 0.5;
+  }
+
   function makeShapeFromXZ(poly, holes) {
+    const outerArea = signedAreaXZ(poly);
     const shape = new THREE.Shape();
     for (let i = 0; i < poly.length; i++) {
       const p = poly[i];
@@ -14,9 +26,12 @@ window.BeiyanApp = window.BeiyanApp || {};
       for (let h = 0; h < holes.length; h++) {
         const hp = holes[h];
         if (!hp || hp.length < 3) continue;
+        // Ensure hole winding is strictly opposite to outer polygon so interior courtyard walls face inward cleanly
+        const holeArea = signedAreaXZ(hp);
+        const reverse = outerArea !== 0 && holeArea * outerArea > 0;
         const path = new THREE.Path();
         for (let i = 0; i < hp.length; i++) {
-          const p = hp[i];
+          const p = reverse ? hp[hp.length - 1 - i] : hp[i];
           if (i === 0) path.moveTo(p[0], -p[1]);
           else path.lineTo(p[0], -p[1]);
         }
@@ -25,6 +40,297 @@ window.BeiyanApp = window.BeiyanApp || {};
       }
     }
     return shape;
+  }
+
+  /* =====================================================================
+   * Procedural Architectural Canvas Textures (100% offline, zero URLs)
+   * ===================================================================== */
+  function cfgProcTex(canvas, rx, ry, srgb) {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(rx || 1, ry || 1);
+    tex.anisotropy = 4;
+    if (srgb && THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function createSolarPanelTexture() {
+    const w = 512, h = 512;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    // Anodized aluminum outer frame
+    ctx.fillStyle = '#aeb9c6';
+    ctx.fillRect(0, 0, w, h);
+    // 2x4 module sub-grid
+    const modCols = 2, modRows = 4;
+    const mw = w / modCols, mh = h / modRows;
+    for (let r = 0; r < modRows; r++) {
+      for (let col = 0; col < modCols; col++) {
+        const mx = col * mw + 5, my = r * mh + 5;
+        const bw = mw - 10, bh = mh - 10;
+        const grad = ctx.createLinearGradient(mx, my, mx + bw, my + bh);
+        grad.addColorStop(0, '#122645');
+        grad.addColorStop(0.5, '#1c3b6b');
+        grad.addColorStop(1, '#0e1d38');
+        ctx.fillStyle = grad;
+        ctx.fillRect(mx, my, bw, bh);
+        // Individual silicon wafer cells & silver busbars
+        const cellC = 6, cellR = 3;
+        const cw = bw / cellC, ch = bh / cellR;
+        ctx.strokeStyle = 'rgba(170,205,235,0.42)';
+        ctx.lineWidth = 1.2;
+        for (let ci = 1; ci < cellC; ci++) {
+          ctx.beginPath(); ctx.moveTo(mx + ci * cw, my); ctx.lineTo(mx + ci * cw, my + bh); ctx.stroke();
+        }
+        for (let ri = 1; ri < cellR; ri++) {
+          ctx.beginPath(); ctx.moveTo(mx, my + ri * ch); ctx.lineTo(mx + bw, my + ri * ch); ctx.stroke();
+        }
+        // Fine horizontal busbar lines
+        ctx.strokeStyle = 'rgba(205,225,245,0.22)';
+        ctx.lineWidth = 0.7;
+        for (let ri = 0; ri < cellR; ri++) {
+          const y1 = my + (ri + 0.33) * ch;
+          const y2 = my + (ri + 0.67) * ch;
+          ctx.beginPath(); ctx.moveTo(mx, y1); ctx.lineTo(mx + bw, y1); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(mx, y2); ctx.lineTo(mx + bw, y2); ctx.stroke();
+        }
+        // Diagonal specular highlight
+        ctx.fillStyle = 'rgba(220,240,255,0.08)';
+        ctx.beginPath();
+        ctx.moveTo(mx, my); ctx.lineTo(mx + bw * 0.45, my);
+        ctx.lineTo(mx + bw * 0.12, my + bh); ctx.lineTo(mx, my + bh);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+    return cfgProcTex(c, 1, 1, true);
+  }
+
+  function createMetalSeamRoofTexture() {
+    const w = 256, h = 256;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#7e8790';
+    ctx.fillRect(0, 0, w, h);
+    const panels = 16;
+    const pw = w / panels;
+    for (let i = 0; i < panels; i++) {
+      const x = i * pw;
+      const g = ctx.createLinearGradient(x, 0, x + pw, 0);
+      g.addColorStop(0, '#6c747d');
+      g.addColorStop(0.15, '#89929c');
+      g.addColorStop(0.85, '#7c858e');
+      g.addColorStop(1, '#586068');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, 0, pw, h);
+      // Standing seam rib highlight
+      ctx.fillStyle = '#a4adb6';
+      ctx.fillRect(x + 1, 0, 1.5, h);
+      ctx.fillStyle = '#474f57';
+      ctx.fillRect(x + pw - 1.5, 0, 1.5, h);
+    }
+    // Subtle cross lap joints
+    ctx.fillStyle = 'rgba(40,46,52,0.16)';
+    for (let y = 64; y < h; y += 64) ctx.fillRect(0, y, w, 1.5);
+    return cfgProcTex(c, 8, 8, true);
+  }
+
+  function createChineseTileRoofTexture() {
+    const w = 256, h = 256;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#3f4650';
+    ctx.fillRect(0, 0, w, h);
+    const cols = 16, rows = 12;
+    const cw = w / cols, rh = h / rows;
+    for (let i = 0; i < cols; i++) {
+      const x = i * cw;
+      const g = ctx.createLinearGradient(x, 0, x + cw, 0);
+      g.addColorStop(0, '#2c323b');
+      g.addColorStop(0.35, '#4c5561');
+      g.addColorStop(0.65, '#596370');
+      g.addColorStop(1, '#292f37');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, 0, cw, h);
+    }
+    for (let r = 0; r < rows; r++) {
+      const y = r * rh;
+      ctx.fillStyle = 'rgba(20,24,30,0.34)';
+      ctx.fillRect(0, y, w, 2.5);
+      ctx.fillStyle = 'rgba(180,192,205,0.12)';
+      ctx.fillRect(0, y + 2.5, w, 1.5);
+    }
+    return cfgProcTex(c, 6, 4, true);
+  }
+
+  function createGardenFacadeTextures() {
+    const w = 512, h = 512;
+    const cColor = document.createElement('canvas');
+    cColor.width = w; cColor.height = h;
+    const ctx = cColor.getContext('2d');
+    const cEm = document.createElement('canvas');
+    cEm.width = w; cEm.height = h;
+    const ectx = cEm.getContext('2d');
+    ectx.fillStyle = '#000000';
+    ectx.fillRect(0, 0, w, h);
+
+    // Warm cream limestone / classical stucco base
+    ctx.fillStyle = '#e5ded0';
+    ctx.fillRect(0, 0, w, h);
+    // Subtle ashlar stone bands
+    ctx.fillStyle = 'rgba(130,118,98,0.14)';
+    for (let y = 0; y < h; y += 32) ctx.fillRect(0, y, w, 2);
+
+    const cols = 4, rows = 2;
+    const cw = w / cols, ch = h / rows;
+    for (let r = 0; r < rows; r++) {
+      const ry = r * ch;
+      // Timber/bronze frieze & stone sill band
+      ctx.fillStyle = '#5c4230';
+      ctx.fillRect(0, ry, w, 14);
+      ctx.fillStyle = '#c8bdab';
+      ctx.fillRect(0, ry + 14, w, 6);
+      ctx.fillStyle = '#cbc1ae';
+      ctx.fillRect(0, ry + ch - 12, w, 12);
+
+      for (let col = 0; col < cols; col++) {
+        const cx = col * cw;
+        const wx = cx + 18, wy = ry + 34, ww = cw - 36, wh = ch - 56;
+        // Dark timber/bronze neo-classical window surround
+        ctx.fillStyle = '#4a3526';
+        ctx.fillRect(wx - 5, wy - 5, ww + 10, wh + 10);
+        // Warm reflective interior glass
+        const g = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+        g.addColorStop(0, '#445864');
+        g.addColorStop(0.55, '#5d7380');
+        g.addColorStop(1, '#31424c');
+        ctx.fillStyle = g;
+        ctx.fillRect(wx, wy, ww, wh);
+        // Night warm golden lantern glow
+        const eg = ectx.createLinearGradient(wx, wy, wx, wy + wh);
+        eg.addColorStop(0, '#ffe3ad');
+        eg.addColorStop(0.55, '#f2b866');
+        eg.addColorStop(1, '#c47e34');
+        ectx.fillStyle = eg;
+        ectx.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
+        // Traditional Chinese lattice mullions (dark wood)
+        const drawLattice = (target, strokeCol) => {
+          target.fillStyle = strokeCol;
+          target.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+          target.fillRect(wx + ww * 0.25 - 1, wy, 2, wh);
+          target.fillRect(wx + ww * 0.75 - 1, wy, 2, wh);
+          target.fillRect(wx, wy + wh * 0.25 - 1.5, ww, 3);
+          target.fillRect(wx, wy + wh * 0.65 - 1.5, ww, 3);
+        };
+        drawLattice(ctx, '#4a3526');
+        drawLattice(ectx, '#000000');
+      }
+    }
+    return {
+      map: cfgProcTex(cColor, 1, 1, true),
+      emissiveMap: cfgProcTex(cEm, 1, 1, true),
+    };
+  }
+
+  function createGarageGlassTexture() {
+    const w = 256, h = 256;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, '#4296ab');
+    g.addColorStop(0.45, '#68b9ca');
+    g.addColorStop(1, '#337f94');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    // Crisp laminated glass panel seams & diagonal sky reflections
+    ctx.fillStyle = 'rgba(235,252,255,0.18)';
+    ctx.beginPath();
+    ctx.moveTo(24, 0); ctx.lineTo(92, 0); ctx.lineTo(30, h); ctx.lineTo(-20, h);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(28,58,72,0.45)';
+    for (let x = 0; x < w; x += 64) ctx.fillRect(x, 0, 3, h);
+    for (let y = 0; y < h; y += 64) ctx.fillRect(0, y, w, 2);
+    return cfgProcTex(c, 1, 1, true);
+  }
+
+  function createLouverTexture() {
+    const w = 256, h = 256;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#aeb4ba';
+    ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 12) {
+      ctx.fillStyle = '#4e565e';
+      ctx.fillRect(0, y, w, 5);
+      ctx.fillStyle = '#cfd4d9';
+      ctx.fillRect(0, y + 5, w, 4);
+      ctx.fillStyle = '#8b939b';
+      ctx.fillRect(0, y + 9, w, 3);
+    }
+    ctx.fillStyle = '#606870';
+    ctx.fillRect(0, 0, 6, h);
+    ctx.fillRect(w - 6, 0, 6, h);
+    return cfgProcTex(c, 2, 2, true);
+  }
+
+  /* Build a 4-slope hipped roof (or truncated hip roof with flat upper crown plateau) in local XZ */
+  function createHippedRoofGeometry(minX, maxX, minZ, maxZ, baseY, ridgeH, topInsetX, topInsetZ) {
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    const ix = Math.min(w * 0.49, Math.max(0.05, topInsetX));
+    const iz = Math.min(d * 0.49, Math.max(0.05, topInsetZ));
+    const x0 = minX, x1 = maxX, z0 = minZ, z1 = maxZ;
+    const tx0 = minX + ix, tx1 = maxX - ix, tz0 = minZ + iz, tz1 = maxZ - iz;
+    const y0 = baseY, y1 = baseY + ridgeH;
+
+    const pos = [];
+    const uvs = [];
+    function pushTri(a, b, c, uva, uvb, uvc) {
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      uvs.push(uva[0], uva[1], uvb[0], uvb[1], uvc[0], uvc[1]);
+    }
+    function pushQuad(a, b, c, dPt, su, sv) {
+      const lenA = Math.hypot(b[0] - a[0], b[2] - a[2]) / (su || 12);
+      const slopeLen = Math.hypot(dPt[0] - a[0], dPt[1] - a[1], dPt[2] - a[2]) / (sv || 12);
+      pushTri(a, b, c, [0, 0], [lenA, 0], [lenA, slopeLen]);
+      pushTri(a, c, dPt, [0, 0], [lenA, slopeLen], [0, slopeLen]);
+    }
+
+    const bNW = [x0, y0, z0], bNE = [x1, y0, z0], bSE = [x1, y0, z1], bSW = [x0, y0, z1];
+    const tNW = [tx0, y1, tz0], tNE = [tx1, y1, tz0], tSE = [tx1, y1, tz1], tSW = [tx0, y1, tz1];
+
+    // Outward-facing CCW triangles (verified by cross product)
+    pushQuad(bSW, bSE, tSE, tSW, 14, 14); // South slope (+Z)
+    pushQuad(bSE, bNE, tNE, tSE, 14, 14); // East slope (+X)
+    pushQuad(bNE, bNW, tNW, tNE, 14, 14); // North slope (-Z)
+    pushQuad(bNW, bSW, tSW, tNW, 14, 14); // West slope (-X)
+    // Flat upper crown plateau (when truncated)
+    if (tx1 - tx0 > 0.2 && tz1 - tz0 > 0.2) {
+      pushQuad(tSW, tSE, tNE, tNW, 14, 14);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /* Offset a convex/rounded 2D XZ polygon outward by dist meters (used for Q27 double-tier elliptical overhang) */
+  function offsetPolyOutward(poly, dist) {
+    const cx = poly.reduce((s, p) => s + p[0], 0) / poly.length;
+    const cz = poly.reduce((s, p) => s + p[1], 0) / poly.length;
+    return poly.map((p) => {
+      const dx = p[0] - cx, dz = p[1] - cz;
+      const len = Math.hypot(dx, dz) || 1;
+      return [p[0] + (dx / len) * dist, p[1] + (dz / len) * dist];
+    });
   }
 
   /* Create extruded prism sitting from y = y0 to y = y0 + h with world-metric side UVs (supports inner holes) */
@@ -231,6 +537,21 @@ window.BeiyanApp = window.BeiyanApp || {};
     return new THREE.Matrix4()
       .makeTranslation(x, y, z)
       .multiply(new THREE.Matrix4().makeRotationY(rotY || 0));
+  }
+
+  /* Add an instanced box cleanly aligned from 3D point (x0,y0,z0) to (x1,y1,z1) using exact Ry*Rx matrix */
+  function addSegmentBox(inst, bucketKey, x0, y0, z0, x1, y1, z1, thickX, thickY, extraLen) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const segLen = Math.hypot(dx, dy, dz);
+    if (segLen < 1e-4) return;
+    const horiz = Math.hypot(dx, dz) || 1e-5;
+    const yaw = Math.atan2(dx, dz);
+    const pitch = -Math.atan2(dy, horiz);
+    const m = new THREE.Matrix4()
+      .makeTranslation((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)
+      .multiply(new THREE.Matrix4().makeRotationY(yaw))
+      .multiply(new THREE.Matrix4().makeRotationX(pitch));
+    inst.addUnder(bucketKey, m, 0, 0, 0, 0, 0, 0, thickX, thickY, segLen + (extraLen || 0));
   }
 
   /* Collect overhanging architectural edge band (cornice / slab trim / parapet) instances around polygon */
@@ -501,7 +822,7 @@ window.BeiyanApp = window.BeiyanApp || {};
   }
 
   /* Build Q13 Real Flat 1F Main Entrance (NO stairs!) + Sunken B1 Waterside Door & B1->1F Exterior Stairs */
-  function buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedMats, signMats, collision) {
+  function buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedMats, signMats, collision, creekCascade) {
     const SINK_Y = -2.2;
     const SINK_H = 2.2;
     const metalMat = sharedMats.darkMetal;
@@ -530,8 +851,13 @@ window.BeiyanApp = window.BeiyanApp || {};
       }
     }
 
-    // 1. Glass safety railings along the 1F upper rim of the sunken B1 waterside basin (leaving both stair openings open!)
-    addGlassRailing(-66.5, -78.0, -8.5, -78.0, 0, 0);
+    // 1. Glass safety railings along the 1F upper rim of the sunken B1 waterside basin (leaving stair & creek cascade openings clear!)
+    if (creekCascade && typeof creekCascade.openingMinX === 'number' && typeof creekCascade.openingMaxX === 'number') {
+      addGlassRailing(-66.5, -78.0, creekCascade.openingMinX - 0.35, -78.0, 0, 0);
+      addGlassRailing(creekCascade.openingMaxX + 0.35, -78.0, -8.5, -78.0, 0, 0);
+    } else {
+      addGlassRailing(-66.5, -78.0, -8.5, -78.0, 0, 0);
+    }
     addGlassRailing(5.5, -78.0, 12.6, -78.0, 0, 0);
     addGlassRailing(-66.5, -78.0, -66.5, -21.5, 0, 0);
     addGlassRailing(-66.5, -21.5, 2.2, -21.5, 0, 0);
@@ -1035,21 +1361,1115 @@ window.BeiyanApp = window.BeiyanApp || {};
     group.add(libG);
 
     // -------------------------------------------------------
-    // C. Circular Glass Atrium Skylight crowning 7-story Q27 Roof
+    // C. Q27 Double-Tier Sleek Elliptical Roof Overhang + Grand Elliptical Glass Skylight
     // -------------------------------------------------------
+    const sky = b.skylight || { center: b.center, rx: 14.5, rz: 16.5 };
+    const sx = sky.center[0], sz = sky.center[1];
+    const rx = sky.rx || 14.5, rz = sky.rz || 16.5;
+
+    // Double-tier cantilevered elliptical overhang halos hugging Q27's updated footprint
+    const tier1Outer = offsetPolyOutward(b.polygon, 1.45);
+    const tier1Inner = offsetPolyOutward(b.polygon, -0.35);
+    const tier1Geo = createExtrudedPrism(tier1Outer, b.height - 0.55, 0.42, false, [tier1Inner]);
+    const tier1Mesh = new THREE.Mesh(tier1Geo, [sharedMats.stoneTrim, sharedMats.darkMetal]);
+    tier1Mesh.castShadow = true;
+    tier1Mesh.receiveShadow = true;
+    group.add(tier1Mesh);
+
+    const tier2Outer = offsetPolyOutward(b.polygon, 2.55);
+    const tier2Inner = offsetPolyOutward(b.polygon, -1.2);
+    const tier2Geo = createExtrudedPrism(tier2Outer, b.height + 0.35, 0.48, false, [tier2Inner]);
+    const tier2Mesh = new THREE.Mesh(tier2Geo, [sharedMats.stoneTrim, sharedMats.darkMetal]);
+    tier2Mesh.castShadow = true;
+    tier2Mesh.receiveShadow = true;
+    group.add(tier2Mesh);
+
+    // Grand elliptical stone & dark-metal skylight curb
     const domeBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(9.2, 9.6, 1.1, 28),
+      new THREE.CylinderGeometry(1.0, 1.03, 1.15, 36),
       sharedMats.stoneTrim
     );
-    domeBase.position.set(b.center[0], b.height + 0.55, b.center[1]);
+    domeBase.position.set(sx, b.height + 0.58, sz);
+    domeBase.scale.set(rx, 1.0, rz);
+    domeBase.castShadow = true;
+    domeBase.receiveShadow = true;
     group.add(domeBase);
 
+    // Warm interior atrium light well disk (glows warmly through the elliptical glass dome at dusk/night)
+    const atriumWell = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 0.95, 0.16, 32),
+      sharedMats.atriumGlowMat || sharedMats.stoneTrim
+    );
+    atriumWell.position.set(sx, b.height + 0.92, sz);
+    atriumWell.scale.set(rx, 1.0, rz);
+    group.add(atriumWell);
+
+    // Low-profile sleek elliptical glass dome
+    const domeCapH = 4.6;
     const domeGlass = new THREE.Mesh(
-      new THREE.SphereGeometry(8.8, 28, 12, 0, Math.PI * 2, 0, Math.PI * 0.32),
+      new THREE.SphereGeometry(1.0, 36, 14, 0, Math.PI * 2, 0, Math.PI * 0.34),
       sharedMats.canopyGlass
     );
-    domeGlass.position.set(b.center[0], b.height - 3.6, b.center[1]);
+    const domeSphereR = domeCapH / (1 - Math.cos(Math.PI * 0.34)); // ~8.88
+    domeGlass.position.set(sx, b.height + 1.05 - domeSphereR * Math.cos(Math.PI * 0.34), sz);
+    domeGlass.scale.set((rx - 0.35) / Math.sin(Math.PI * 0.34), domeSphereR, (rz - 0.35) / Math.sin(Math.PI * 0.34));
     group.add(domeGlass);
+
+    // 12 radial arched steel skylight ribs + outer ring mullion
+    const ribSegs = 10;
+    const ribMaxPhi = Math.PI * 0.34;
+    const ribRadX = (rx - 0.35) / Math.sin(ribMaxPhi);
+    const ribRadZ = (rz - 0.35) / Math.sin(ribMaxPhi);
+    const ribBaseY = b.height + 1.05 - domeSphereR * Math.cos(ribMaxPhi);
+    for (let r = 0; r < 12; r++) {
+      const ang = (r / 12) * Math.PI * 2;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      for (let s = 0; s < ribSegs; s++) {
+        const p0 = (s / ribSegs) * ribMaxPhi;
+        const p1 = ((s + 1) / ribSegs) * ribMaxPhi;
+        const x0 = sx + Math.sin(p0) * ca * ribRadX;
+        const y0 = ribBaseY + Math.cos(p0) * domeSphereR;
+        const z0 = sz + Math.sin(p0) * sa * ribRadZ;
+        const x1 = sx + Math.sin(p1) * ca * ribRadX;
+        const y1 = ribBaseY + Math.cos(p1) * domeSphereR;
+        const z1 = sz + Math.sin(p1) * sa * ribRadZ;
+        addSegmentBox(inst, 'darkMetalBoxesNoShadow', x0, bBaseY + y0 + 0.04, z0, x1, bBaseY + y1 + 0.04, z1, 0.14, 0.16, 0.08);
+      }
+    }
+  }
+
+  /* =====================================================================
+   * Bespoke Landmark Roof & Campus Architectural Subsystem Builders
+   * ===================================================================== */
+
+  /* SE-B Roof: Tilted Solar PV Array, North Clerestory Volume & Two South Loading Dock Canopies */
+  function buildSEBRoofFeatures(group, b, bBaseY, inst, mats, cameraOccluders) {
+    const totalH = b.height;
+
+    // 1. Procedural Solar Photovoltaic Panel Array across main roof
+    if (b.solarRoof) {
+      const sr = b.solarRoof;
+      const rows = sr.rows || 8;
+      const tiltRad = ((sr.tiltDeg || 18) * Math.PI) / 180;
+      const spanX = sr.maxX - sr.minX;
+      const spanZ = sr.maxZ - sr.minZ;
+      const rowStepZ = spanZ / rows;
+      const panelDepth = Math.min(rowStepZ * 0.66, 4.6);
+      const colGroups = 6;
+      const aisleX = 1.6;
+      const panelW = (spanX - aisleX * (colGroups - 1)) / colGroups;
+
+      const pvTex = mats.solarPanelTex;
+      const pvMat = mats.solarPanelMat;
+      const panelGeos = [];
+      const tmpBox = new THREE.BoxGeometry(1, 1, 1);
+
+      for (let r = 0; r < rows; r++) {
+        const cz = sr.minZ + (r + 0.5) * rowStepZ;
+        const mountY = totalH + 0.45 + Math.sin(tiltRad) * panelDepth * 0.5;
+        for (let c = 0; c < colGroups; c++) {
+          const cx = sr.minX + c * (panelW + aisleX) + panelW * 0.5;
+          // Tilted solar panel module (tilted south toward +Z sun!)
+          const pg = tmpBox.clone();
+          pg.scale(panelW, 0.12, panelDepth);
+          pg.rotateX(tiltRad);
+          pg.translate(cx, mountY, cz);
+          // Scale top UVs neatly for crisp PV cell grid
+          const uv = pg.attributes.uv;
+          for (let ui = 0; ui < uv.count; ui++) {
+            uv.setXY(ui, uv.getX(ui) * Math.max(1, Math.round(panelW / 4.2)), uv.getY(ui) * Math.max(1, Math.round(panelDepth / 2.2)));
+          }
+          panelGeos.push(pg);
+
+          // Dark anodized support struts & back bracing legs resting solidly on roof slab
+          const backZ = cz - Math.cos(tiltRad) * panelDepth * 0.36;
+          const frontZ = cz + Math.cos(tiltRad) * panelDepth * 0.36;
+          const backH = 0.45 + Math.sin(tiltRad) * panelDepth * 0.86;
+          const frontH = 0.45 + Math.sin(tiltRad) * panelDepth * 0.14;
+          [-panelW * 0.34, panelW * 0.34].forEach((ox) => {
+            inst.add('darkMetalBoxesNoShadow', cx + ox, bBaseY + totalH + backH * 0.5, backZ, 0, 0, 0, 0.14, backH, 0.14);
+            inst.add('darkMetalBoxesNoShadow', cx + ox, bBaseY + totalH + frontH * 0.5, frontZ, 0, 0, 0, 0.14, frontH, 0.14);
+          });
+          // Longitudinal rail under panel row
+          inst.add('darkMetalBoxesNoShadow', cx, bBaseY + mountY - 0.12, cz, tiltRad, 0, 0, panelW + 0.16, 0.10, 0.14);
+        }
+      }
+      tmpBox.dispose();
+      const mergedPV = mergeSingleMatGeometries(panelGeos);
+      if (mergedPV) {
+        const pvMesh = new THREE.Mesh(mergedPV, pvMat);
+        pvMesh.name = 'seb-solar-pv-array';
+        pvMesh.castShadow = true;
+        pvMesh.receiveShadow = true;
+        group.add(pvMesh);
+      }
+      void pvTex;
+    }
+
+    // 2. North Clerestory Daylight Monitor Volume
+    if (b.northClerestory) {
+      const nc = b.northClerestory;
+      const cw = nc.maxX - nc.minX;
+      const cd = nc.maxZ - nc.minZ;
+      const ch = nc.height || 2.6;
+      const cx = (nc.minX + nc.maxX) * 0.5;
+      const cz = (nc.minZ + nc.maxZ) * 0.5;
+
+      // Glowing clerestory interior core
+      const clCore = new THREE.Mesh(new THREE.BoxGeometry(cw - 0.5, ch - 0.35, cd - 0.5), mats.atriumGlowMat);
+      clCore.position.set(cx, totalH + (ch - 0.35) * 0.5, cz);
+      group.add(clCore);
+      cameraOccluders.push(clCore);
+
+      // Glazed clerestory shell around all 4 sides
+      const clGlass = new THREE.Mesh(new THREE.BoxGeometry(cw, ch - 0.2, cd), mats.skylightMat);
+      clGlass.position.set(cx, totalH + (ch - 0.2) * 0.5, cz);
+      group.add(clGlass);
+
+      // Overhanging standing-seam roof cap & fascia
+      const clCap = new THREE.Mesh(new THREE.BoxGeometry(cw + 1.4, 0.42, cd + 1.4), mats.metalRoofMat);
+      clCap.position.set(cx, totalH + ch + 0.12, cz);
+      clCap.castShadow = true;
+      clCap.receiveShadow = true;
+      group.add(clCap);
+      cameraOccluders.push(clCap);
+
+      // Vertical mullions along north & south clerestory glazing
+      const mCount = Math.max(6, Math.round(cw / 3.8));
+      for (let i = 0; i <= mCount; i++) {
+        const mx = nc.minX + (cw * i) / mCount;
+        inst.add('darkMetalBoxesNoShadow', mx, bBaseY + totalH + ch * 0.5, nc.minZ, 0, 0, 0, 0.14, ch, 0.16);
+        inst.add('darkMetalBoxesNoShadow', mx, bBaseY + totalH + ch * 0.5, nc.maxZ, 0, 0, 0, 0.14, ch, 0.16);
+      }
+    }
+
+    // 3. Two South Loading Dock Canopies + Recessed Roll-Up Dock Doors & Safety Bollards
+    (b.loadingBays || []).forEach((lb) => {
+      const lx = lb.center[0];
+      const lz = lb.center[1];
+      const lw = lb.width || 4.2;
+      const ld = lb.depth || 8.5;
+      const clrY = lb.clearanceY || 4.4;
+      const northZ = lz - ld * 0.5;
+
+      // Cantilevered steel frame + translucent canopy roof (slight drainage pitch south)
+      inst.add('darkMetalBoxesShadow', lx, bBaseY + clrY + 0.12, lz, 0.05, 0, 0, lw + 1.2, 0.22, ld);
+      inst.add('canopyGlassBoxes', lx, bBaseY + clrY + 0.20, lz, 0.05, 0, 0, lw + 0.6, 0.08, ld - 0.5);
+
+      // Pair of diagonal steel tension tie-rods anchoring canopy back up into SE-B south wall
+      [-lw * 0.44, lw * 0.44].forEach((ox) => {
+        const tieLen = Math.hypot(ld * 0.62, 2.2);
+        const tiePitch = Math.atan2(2.2, ld * 0.62);
+        inst.add('darkMetalCyls', lx + ox, bBaseY + clrY + 1.25, northZ + ld * 0.31, Math.PI * 0.5 + tiePitch, 0, 0, 0.045, tieLen, 0.045);
+        // Outer slim support columns near south canopy edge
+        inst.add('darkMetalCyls', lx + ox, bBaseY + clrY * 0.5, lz + ld * 0.40, 0, 0, 0, 0.11, clrY, 0.11);
+      });
+
+      // Industrial roll-up loading bay shutter door flush against SE-B south facade
+      inst.add('darkMetalBoxesNoShadow', lx, bBaseY + 2.0, northZ - 0.15, 0, 0, 0, lw - 0.4, 3.7, 0.25);
+      inst.add('roofEquipBoxes', lx, bBaseY + 1.95, northZ - 0.05, 0, 0, 0, lw - 0.75, 3.45, 0.14);
+      // Warm overhead dock work-light strip
+      inst.add('stepLightBoxes', lx, bBaseY + clrY - 0.06, northZ + 0.65, 0, 0, 0, lw * 0.72, 0.08, 0.18);
+      // Protective dock bollards flanking bay entrance
+      [-lw * 0.56, lw * 0.56].forEach((ox) => {
+        inst.add('huaweiRedBoxes', lx + ox, bBaseY + 0.52, northZ + 0.9, 0, 0, 0, 0.22, 1.04, 0.22);
+      });
+    });
+  }
+
+  /* K-EXH Refinement: 4-Slope Grey Metal Hipped Roof + Central Glass Pyramid Skylight + North Annex Domed Rotunda */
+  function buildKEXHRoofFeatures(group, b, bBaseY, inst, mats, cameraOccluders) {
+    const totalH = b.height;
+
+    // 1. Four-Slope Standing-Seam Grey Metal Hipped Roof
+    let plateauY = totalH + 0.2;
+    if (b.hipRoof) {
+      const hr = b.hipRoof;
+      const rh = hr.ridgeHeight || 4.6;
+      const insetX = 21.5;
+      const insetZ = 21.0;
+      const hipGeo = createHippedRoofGeometry(hr.minX, hr.maxX, hr.minZ, hr.maxZ, totalH + 0.15, rh, insetX, insetZ);
+      const hipMesh = new THREE.Mesh(hipGeo, mats.metalRoofMat);
+      hipMesh.name = 'kexh-hip-roof';
+      hipMesh.castShadow = true;
+      hipMesh.receiveShadow = true;
+      group.add(hipMesh);
+      cameraOccluders.push(hipMesh);
+      plateauY = totalH + 0.15 + rh;
+
+      // Crisp dark-metal hip ridge ribs connecting the 4 base corners to the upper crown corners
+      const corners = [
+        [[hr.minX, totalH + 0.18, hr.minZ], [hr.minX + insetX, plateauY + 0.04, hr.minZ + insetZ]],
+        [[hr.maxX, totalH + 0.18, hr.minZ], [hr.maxX - insetX, plateauY + 0.04, hr.minZ + insetZ]],
+        [[hr.maxX, totalH + 0.18, hr.maxZ], [hr.maxX - insetX, plateauY + 0.04, hr.maxZ - insetZ]],
+        [[hr.minX, totalH + 0.18, hr.maxZ], [hr.minX + insetX, plateauY + 0.04, hr.maxZ - insetZ]],
+      ];
+      corners.forEach(([p0, p1]) => {
+        addSegmentBox(inst, 'darkMetalBoxesNoShadow', p0[0], bBaseY + p0[1], p0[2], p1[0], bBaseY + p1[1], p1[2], 0.34, 0.24, 0.08);
+      });
+    }
+
+    // 2. Iconic Central Glass Pyramid Skylight seated cleanly atop hip roof plateau
+    if (b.pyramidSkylight) {
+      const ps = b.pyramidSkylight;
+      const px = ps.center[0], pz = ps.center[1];
+      const pw = ps.width || 24, pd = ps.depth || 24, ph = ps.height || 5.5;
+      const baseY = plateauY;
+
+      // Raised dark-steel perimeter curb + glowing interior skylight atrium base
+      inst.add('darkMetalBoxesShadow', px, bBaseY + baseY + 0.32, pz - pd * 0.5, 0, 0, 0, pw + 0.6, 0.64, 0.55);
+      inst.add('darkMetalBoxesShadow', px, bBaseY + baseY + 0.32, pz + pd * 0.5, 0, 0, 0, pw + 0.6, 0.64, 0.55);
+      inst.add('darkMetalBoxesShadow', px - pw * 0.5, bBaseY + baseY + 0.32, pz, 0, 0, 0, 0.55, 0.64, pd + 0.6);
+      inst.add('darkMetalBoxesShadow', px + pw * 0.5, bBaseY + baseY + 0.32, pz, 0, 0, 0, 0.55, 0.64, pd + 0.6);
+
+      const glowPlate = new THREE.Mesh(new THREE.BoxGeometry(pw - 0.8, 0.24, pd - 0.8), mats.atriumGlowMat);
+      glowPlate.position.set(px, baseY + 0.22, pz);
+      group.add(glowPlate);
+
+      // 4 glazed triangular pyramid faces (ConeGeometry with 4 radial segments rotated 45 deg)
+      const pyrGeo = new THREE.ConeGeometry(Math.SQRT1_2, 1.0, 4, 1, true);
+      pyrGeo.rotateY(Math.PI * 0.25);
+      const pyrMesh = new THREE.Mesh(pyrGeo, mats.skylightMat);
+      pyrMesh.name = 'kexh-pyramid-skylight';
+      pyrMesh.position.set(px, baseY + 0.55 + ph * 0.5, pz);
+      pyrMesh.scale.set(pw, ph, pd);
+      group.add(pyrMesh);
+
+      // Structural dark-steel corner hip rafters + horizontal space-frame purlin rings
+      const apex = [px, baseY + 0.55 + ph, pz];
+      const baseCorners = [
+        [px - pw * 0.5, baseY + 0.55, pz - pd * 0.5],
+        [px + pw * 0.5, baseY + 0.55, pz - pd * 0.5],
+        [px + pw * 0.5, baseY + 0.55, pz + pd * 0.5],
+        [px - pw * 0.5, baseY + 0.55, pz + pd * 0.5],
+      ];
+      baseCorners.forEach((c) => {
+        addSegmentBox(inst, 'darkMetalBoxesNoShadow', c[0], bBaseY + c[1], c[2], apex[0], bBaseY + apex[1], apex[2], 0.22, 0.26, 0.08);
+      });
+      // 3 stepped horizontal mullion rings + mid-face rafters
+      [0.25, 0.5, 0.75].forEach((f) => {
+        const rw = pw * (1 - f), rd = pd * (1 - f);
+        const ry = bBaseY + baseY + 0.55 + ph * f;
+        inst.add('darkMetalBoxesNoShadow', px, ry, pz - rd * 0.5, 0, 0, 0, rw, 0.14, 0.16);
+        inst.add('darkMetalBoxesNoShadow', px, ry, pz + rd * 0.5, 0, 0, 0, rw, 0.14, 0.16);
+        inst.add('darkMetalBoxesNoShadow', px - rw * 0.5, ry, pz, 0, 0, 0, 0.16, 0.14, rd);
+        inst.add('darkMetalBoxesNoShadow', px + rw * 0.5, ry, pz, 0, 0, 0, 0.16, 0.14, rd);
+      });
+    }
+
+    // 3. Circular Domed Rotunda on North Annex
+    if (b.rotunda) {
+      const rot = b.rotunda;
+      const rx = rot.center[0], rz = rot.center[1];
+      const rad = rot.radius || 7.2;
+      const domeH = rot.domeHeight || 4.8;
+      const drumH = 2.6;
+
+      // Stone base drum + glowing clerestory ribbon window drum + cornice ring
+      const baseDrum = new THREE.Mesh(new THREE.CylinderGeometry(rad + 0.35, rad + 0.45, 0.9, 28), mats.stoneTrimMat);
+      baseDrum.position.set(rx, totalH + 0.45, rz);
+      baseDrum.castShadow = true;
+      baseDrum.receiveShadow = true;
+      group.add(baseDrum);
+      cameraOccluders.push(baseDrum);
+
+      const glassDrum = new THREE.Mesh(new THREE.CylinderGeometry(rad - 0.1, rad - 0.1, drumH - 0.9, 28), mats.atriumGlowMat);
+      glassDrum.position.set(rx, totalH + 0.9 + (drumH - 0.9) * 0.5, rz);
+      group.add(glassDrum);
+
+      const outerGlassDrum = new THREE.Mesh(new THREE.CylinderGeometry(rad + 0.05, rad + 0.05, drumH - 0.9, 28, 1, true), mats.skylightMat);
+      outerGlassDrum.position.set(rx, totalH + 0.9 + (drumH - 0.9) * 0.5, rz);
+      group.add(outerGlassDrum);
+
+      const corniceRing = new THREE.Mesh(new THREE.CylinderGeometry(rad + 0.55, rad + 0.35, 0.45, 28), mats.stoneTrimMat);
+      corniceRing.position.set(rx, totalH + drumH + 0.15, rz);
+      corniceRing.castShadow = true;
+      group.add(corniceRing);
+
+      // 16 vertical dark-steel drum pilasters
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        inst.add('darkMetalBoxesNoShadow', rx + Math.cos(ang) * (rad + 0.12), bBaseY + totalH + drumH * 0.5, rz + Math.sin(ang) * (rad + 0.12), 0, -ang, 0, 0.24, drumH, 0.22);
+      }
+
+      // Ribbed standing-seam metal hemisphere dome + glazed lantern cupola at apex
+      const domeMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(rad, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        mats.metalRoofMat
+      );
+      domeMesh.name = 'kexh-north-rotunda-dome';
+      domeMesh.position.set(rx, totalH + drumH + 0.28, rz);
+      domeMesh.scale.set(1.0, domeH / rad, 1.0);
+      domeMesh.castShadow = true;
+      domeMesh.receiveShadow = true;
+      group.add(domeMesh);
+      cameraOccluders.push(domeMesh);
+
+      // Apex lantern ring & skylight cap
+      const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.8, 0.75, 16), mats.skylightMat);
+      lantern.position.set(rx, totalH + drumH + domeH + 0.35, rz);
+      group.add(lantern);
+      const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(2.0, 0.75, 16), mats.darkMetalMat);
+      lanternCap.position.set(rx, totalH + drumH + domeH + 1.05, rz);
+      group.add(lanternCap);
+    }
+  }
+
+  /* K-Zone North Garden Reception Complex: Pitched Chinese/Neo-Classical Tiled Roofs & Deep Overhanging Eaves */
+  function buildGardenBuildingRoof(group, b, bBaseY, inst, mats, cameraOccluders) {
+    const clearH = b.groundClearHeight || 4.0;
+    const totalH = b.height;
+
+    function addChineseHippedVolume(cx, cz, lenU, lenV, rotY, baseY, ridgeH, eaveOverhang, includeFinials) {
+      const hw = lenU * 0.5 + eaveOverhang;
+      const hd = lenV * 0.5 + eaveOverhang;
+      const gSub = new THREE.Group();
+      gSub.position.set(cx, 0, cz);
+      gSub.rotation.y = rotY || 0;
+
+      // Ridge runs along longer axis (classic hipped Chinese hall proportions)
+      const insetX = hw >= hd ? Math.min(hd * 0.92, hw * 0.42) : hw * 0.96;
+      const insetZ = hd > hw ? Math.min(hw * 0.92, hd * 0.42) : hd * 0.96;
+      const roofGeo = createHippedRoofGeometry(-hw, hw, -hd, hd, baseY, ridgeH, insetX, insetZ);
+      const roofMesh = new THREE.Mesh(roofGeo, mats.chineseTileMat);
+      roofMesh.castShadow = true;
+      roofMesh.receiveShadow = true;
+      gSub.add(roofMesh);
+      cameraOccluders.push(roofMesh);
+
+      // Deep warm dark-wood fascia & eave soffit trim under roof overhang
+      const fasciaGeo = new THREE.BoxGeometry(hw * 2 + 0.35, 0.34, hd * 2 + 0.35);
+      const fasciaMesh = new THREE.Mesh(fasciaGeo, mats.darkWoodMat);
+      fasciaMesh.position.y = baseY - 0.14;
+      fasciaMesh.castShadow = true;
+      gSub.add(fasciaMesh);
+
+      // Ornamental ridge beam & upturned scroll finials (chiwen) at ridge ends
+      const wMat = makeTransformMatrix(cx, bBaseY, cz, rotY || 0);
+      const ridgeLenX = Math.max(0.4, (hw - insetX) * 2);
+      const ridgeLenZ = Math.max(0.4, (hd - insetZ) * 2);
+      inst.addUnder('stoneBoxesNoShadow', wMat, 0, baseY + ridgeH + 0.14, 0, 0, 0, 0, ridgeLenX + 0.5, 0.28, ridgeLenZ + 0.5);
+      if (includeFinials) {
+        if (ridgeLenX >= ridgeLenZ) {
+          [-ridgeLenX * 0.5, ridgeLenX * 0.5].forEach((rx) => {
+            inst.addUnder('stoneBoxesShadow', wMat, rx, baseY + ridgeH + 0.42, 0, 0, 0, 0, 0.42, 0.52, 0.46);
+          });
+        } else {
+          [-ridgeLenZ * 0.5, ridgeLenZ * 0.5].forEach((rz) => {
+            inst.addUnder('stoneBoxesShadow', wMat, 0, baseY + ridgeH + 0.42, rz, 0, 0, 0, 0.46, 0.52, 0.42);
+          });
+        }
+      }
+      group.add(gSub);
+    }
+
+    if (b.id === 'K-N-MAIN') {
+      // H-shaped symmetrical Chinese garden reception hall: central grand hall + east/west flanking wings
+      // Lower 1F->2F overhanging eave cornice skirt around main volume & wings
+      addChineseHippedVolume(51, -633.5, 30, 17, 0, clearH - 0.05, 0.85, 1.8, false);
+      addChineseHippedVolume(31, -634, 10, 24, 0, clearH - 0.05, 0.78, 1.4, false);
+      addChineseHippedVolume(71, -634, 10, 24, 0, clearH - 0.05, 0.78, 1.4, false);
+
+      // Upper grand double-eave pitched Chinese hipped roofs (central hall taller than wings)
+      addChineseHippedVolume(51, -633.5, 30, 17, 0, totalH, 3.85, 2.2, true);
+      addChineseHippedVolume(31, -634, 10, 24, 0, totalH - 0.65, 2.85, 1.7, true);
+      addChineseHippedVolume(71, -634, 10, 24, 0, totalH - 0.65, 2.85, 1.7, true);
+    } else {
+      // Oriented rectangular garden pavilions (K-N-WEST, K-N-EAST)
+      const p0 = b.polygon[0], p1 = b.polygon[1], p2 = b.polygon[2];
+      const uDx = p1[0] - p0[0], uDz = p1[1] - p0[1];
+      const lenU = Math.hypot(uDx, uDz);
+      const lenV = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      const rotY = -Math.atan2(uDz, uDx);
+      // Lower intermediate eave skirt + upper pitched hipped roof
+      addChineseHippedVolume(b.center[0], b.center[1], lenU, lenV, rotY, clearH - 0.05, 0.75, 1.35, false);
+      addChineseHippedVolume(b.center[0], b.center[1], lenU, lenV, rotY, totalH, 2.95, 1.85, true);
+    }
+  }
+
+  /* Q9 Refinement: Iconic Central 6x6 Grid-Patterned Glass Skylight Atrium Roof */
+  function buildQ9GridSkylight(group, b, bBaseY, inst, mats, cameraOccluders) {
+    const gs = b.gridSkylight;
+    if (!gs) return;
+    const cx = gs.center[0], cz = gs.center[1];
+    const w = gs.width || 34, d = gs.depth || 34, h = gs.height || 2.2;
+    const cellsX = gs.cellsX || 6, cellsZ = gs.cellsZ || 6;
+    const baseY = b.height;
+
+    // Raised stone & steel atrium curb walls framing the 34x34m skylight
+    const curbH = 0.85;
+    inst.add('stoneBoxesShadow', cx, bBaseY + baseY + curbH * 0.5, cz - d * 0.5, 0, 0, 0, w + 0.8, curbH, 0.65);
+    inst.add('stoneBoxesShadow', cx, bBaseY + baseY + curbH * 0.5, cz + d * 0.5, 0, 0, 0, w + 0.8, curbH, 0.65);
+    inst.add('stoneBoxesShadow', cx - w * 0.5, bBaseY + baseY + curbH * 0.5, cz, 0, 0, 0, 0.65, curbH, d + 0.8);
+    inst.add('stoneBoxesShadow', cx + w * 0.5, bBaseY + baseY + curbH * 0.5, cz, 0, 0, 0, 0.65, curbH, d + 0.8);
+
+    // Warm glowing interior atrium well floor (illuminates the skylight grid softly at dusk & night)
+    const wellMesh = new THREE.Mesh(new THREE.BoxGeometry(w - 0.8, 0.22, d - 0.8), mats.atriumGlowMat);
+    wellMesh.position.set(cx, baseY + 0.25, cz);
+    group.add(wellMesh);
+    cameraOccluders.push(wellMesh);
+
+    // Gentle low-pitched 4-slope glass skylight canopy rising h meters above curb
+    const glassGeo = createHippedRoofGeometry(cx - w * 0.5, cx + w * 0.5, cz - d * 0.5, cz + d * 0.5, baseY + curbH, h, w * 0.42, d * 0.42);
+    const glassMesh = new THREE.Mesh(glassGeo, mats.skylightMat);
+    glassMesh.name = 'q9-grid-skylight-glass';
+    group.add(glassMesh);
+
+    // Crisp 6x6 space-frame steel grid mullions following the skylight slope
+    // createHippedRoofGeometry uses topInset = 0.42*w -> sloped span covers fx/fz in [0, 0.84], plateau in [0.84, 1]
+    const ridgeY = baseY + curbH + h;
+    const slopeFrac = 0.84;
+    function skylightY(wx, wz) {
+      const fx = 1 - Math.min(1, Math.abs(wx - cx) / (w * 0.5));
+      const fz = 1 - Math.min(1, Math.abs(wz - cz) / (d * 0.5));
+      return baseY + curbH + h * Math.min(1, Math.min(fx, fz) / slopeFrac);
+    }
+    // Longitudinal grid beams (along Z, stepped across X)
+    for (let ix = 0; ix <= cellsX; ix++) {
+      const gx = cx - w * 0.5 + (w * ix) / cellsX;
+      for (let iz = 0; iz < cellsZ; iz++) {
+        const z0 = cz - d * 0.5 + (d * iz) / cellsZ;
+        const z1 = cz - d * 0.5 + (d * (iz + 1)) / cellsZ;
+        const y0 = skylightY(gx, z0);
+        const y1 = skylightY(gx, z1);
+        const dz = z1 - z0, dy = y1 - y0;
+        const len = Math.hypot(dz, dy);
+        inst.add('darkMetalBoxesNoShadow', gx, bBaseY + (y0 + y1) * 0.5 + 0.06, (z0 + z1) * 0.5, -Math.atan2(dy, dz), 0, 0, 0.22, 0.24, len + 0.08);
+      }
+    }
+    // Transverse grid beams (along X, stepped across Z)
+    for (let iz = 0; iz <= cellsZ; iz++) {
+      const gz = cz - d * 0.5 + (d * iz) / cellsZ;
+      for (let ix = 0; ix < cellsX; ix++) {
+        const x0 = cx - w * 0.5 + (w * ix) / cellsX;
+        const x1 = cx - w * 0.5 + (w * (ix + 1)) / cellsX;
+        const y0 = skylightY(x0, gz);
+        const y1 = skylightY(x1, gz);
+        const dx = x1 - x0, dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        inst.add('darkMetalBoxesNoShadow', (x0 + x1) * 0.5, bBaseY + (y0 + y1) * 0.5 + 0.06, gz, 0, 0, Math.atan2(dy, dx), len + 0.08, 0.24, 0.22);
+      }
+    }
+    // Crown ridge frame highlight
+    inst.add('darkMetalBoxesNoShadow', cx, bBaseY + ridgeY + 0.1, cz, 0, 0, 0, w * 0.18, 0.24, d * 0.18);
+  }
+
+  /* Enclosed Glass-and-Steel Skybridges (e.g. SE-A <-> SE-B) */
+  function buildSkybridges(root, data, buildingBaseYById, getDem, inst, mats, cameraOccluders) {
+    (data.skybridges || []).forEach((sb) => {
+      const sx = sb.start[0], sz = sb.start[1];
+      const ex = sb.end[0], ez = sb.end[1];
+      const dx = ex - sx, dz = ez - sz;
+      const spanLen = Math.hypot(dx, dz);
+      if (spanLen < 1.0) return;
+
+      const rotY = Math.atan2(dx, dz);
+      const cx = (sx + ex) * 0.5;
+      const cz = (sz + ez) * 0.5;
+
+      const byFrom = buildingBaseYById[sb.fromBuilding];
+      const byTo = buildingBaseYById[sb.toBuilding];
+      const baseY = (typeof byFrom === 'number' && typeof byTo === 'number')
+        ? (byFrom + byTo) * 0.5
+        : getDem(cx, cz);
+
+      const width = sb.width || 5.2;
+      const floorY = sb.floorY || 9.2;
+      const height = sb.height || 4.2;
+      const clearanceY = sb.clearanceY || (floorY - 0.6);
+      const deckThick = Math.max(0.45, floorY - clearanceY);
+      const embedLen = spanLen + 1.8; // embed 0.9m cleanly into both building facades (zero gaps!)
+      const mSpacing = sb.mullionSpacing || 2.8;
+
+      const sbGroup = new THREE.Group();
+      sbGroup.name = 'skybridge-' + sb.id;
+      sbGroup.position.set(cx, baseY, cz);
+      sbGroup.rotation.y = rotY;
+      const sbWorldMat = makeTransformMatrix(cx, baseY, cz, rotY);
+
+      // 1. Structural steel box-girder floor slab & underside soffit
+      const deckMesh = new THREE.Mesh(new THREE.BoxGeometry(width + 0.36, deckThick, embedLen), mats.darkMetalMat);
+      deckMesh.position.set(0, clearanceY + deckThick * 0.5, 0);
+      deckMesh.castShadow = true;
+      deckMesh.receiveShadow = true;
+      sbGroup.add(deckMesh);
+      cameraOccluders.push(deckMesh);
+
+      // Light aluminum exterior side spandrel fascias (bottom & top bands)
+      inst.addUnder('stoneBoxesShadow', sbWorldMat, -width * 0.5 - 0.14, clearanceY + deckThick * 0.5, 0, 0, 0, 0, 0.16, deckThick + 0.14, embedLen);
+      inst.addUnder('stoneBoxesShadow', sbWorldMat, width * 0.5 + 0.14, clearanceY + deckThick * 0.5, 0, 0, 0, 0, 0.16, deckThick + 0.14, embedLen);
+
+      // 2. Enclosed roof slab & seasonal snow-responsive roof top
+      const roofThick = 0.44;
+      const roofMesh = new THREE.Mesh(new THREE.BoxGeometry(width + 0.48, roofThick, embedLen), mats.roofMat);
+      roofMesh.position.set(0, floorY + height - roofThick * 0.5, 0);
+      roofMesh.castShadow = true;
+      roofMesh.receiveShadow = true;
+      sbGroup.add(roofMesh);
+      cameraOccluders.push(roofMesh);
+      inst.addUnder('darkMetalBoxesNoShadow', sbWorldMat, 0, floorY + height + 0.08, 0, 0, 0, 0, width + 0.56, 0.16, embedLen);
+
+      // 3. Warm night interior floor walkway & glowing ceiling light cove visible through curtain walls
+      const glassH = height - roofThick - 0.12;
+      const interiorGlowFloor = new THREE.Mesh(new THREE.BoxGeometry(width - 0.5, 0.12, spanLen), mats.atriumGlowMat);
+      interiorGlowFloor.position.set(0, floorY + 0.08, 0);
+      sbGroup.add(interiorGlowFloor);
+      const interiorGlowCeil = new THREE.Mesh(new THREE.BoxGeometry(width - 0.9, 0.14, spanLen), mats.atriumGlowMat);
+      interiorGlowCeil.position.set(0, floorY + height - roofThick - 0.08, 0);
+      sbGroup.add(interiorGlowCeil);
+
+      // 4. Full-height transparent glass curtain side walls
+      [-1, 1].forEach((side) => {
+        const gx = side * (width * 0.5);
+        inst.addUnder('doorGlassBoxes', sbWorldMat, gx, floorY + glassH * 0.5, 0, 0, 0, 0, 0.08, glassH, embedLen - 0.2);
+        // Horizontal handrail & upper transom bars
+        inst.addUnder('darkMetalBoxesNoShadow', sbWorldMat, gx, floorY + 1.05, 0, 0, 0, 0, 0.14, 0.12, embedLen);
+        inst.addUnder('darkMetalBoxesNoShadow', sbWorldMat, gx, floorY + glassH - 0.45, 0, 0, 0, 0, 0.14, 0.12, embedLen);
+      });
+
+      // 5. Structural vertical mullions + diagonal truss braces along span
+      const bayCount = Math.max(4, Math.round(spanLen / mSpacing));
+      const bayStep = spanLen / bayCount;
+      for (let i = 0; i <= bayCount; i++) {
+        const lz = -spanLen * 0.5 + i * bayStep;
+        [-1, 1].forEach((side) => {
+          const mx = side * (width * 0.5 + 0.04);
+          inst.addUnder('darkMetalBoxesShadow', sbWorldMat, mx, floorY + glassH * 0.5, lz, 0, 0, 0, 0.18, glassH + 0.1, 0.18);
+        });
+        // Subtle diagonal V-truss strut inside glazing bays
+        if (i < bayCount) {
+          const midZ = lz + bayStep * 0.5;
+          const diagLen = Math.hypot(bayStep, glassH);
+          const diagAngle = (i % 2 === 0 ? 1 : -1) * Math.atan2(glassH, bayStep);
+          [-1, 1].forEach((side) => {
+            const tx = side * (width * 0.5 - 0.12);
+            inst.addUnder('darkMetalBoxesNoShadow', sbWorldMat, tx, floorY + glassH * 0.5, midZ, diagAngle, 0, 0, 0.09, 0.11, diagLen - 0.18);
+          });
+        }
+      }
+
+      // 6. Crisp architectural portal collars where skybridge anchors into SE-A and SE-B facades
+      [-spanLen * 0.5 - 0.15, spanLen * 0.5 + 0.15].forEach((pz) => {
+        inst.addUnder('stoneBoxesShadow', sbWorldMat, 0, clearanceY + (height + deckThick) * 0.5, pz, 0, 0, 0, width + 0.85, height + deckThick + 0.45, 0.55);
+      });
+
+      root.add(sbGroup);
+    });
+  }
+
+  /* Curved Translucent Blue-Green Glass Underground Garage Ramp Canopies (data.garageCanopies) */
+  function buildGarageCanopies(root, data, getDem, inst, mats) {
+    const canopies = data.garageCanopies || [];
+    if (!canopies.length) return;
+
+    const glassGeos = [];
+    const curbGeos = [];
+    const rampGeos = [];
+
+    canopies.forEach((gc) => {
+      const rawPath = gc.path;
+      if (!rawPath || rawPath.length < 2) return;
+      const width = gc.width || 7.2;
+      const halfW = width * 0.5;
+      const archH = gc.archHeight || 3.2;
+      const curbH = 0.88;
+
+      // Subdivide polyline smoothly with CatmullRomCurve3 when >= 3 points
+      const stations = [];
+      let totalLen = 0;
+      if (rawPath.length >= 3) {
+        const ctrl = rawPath.map((p) => new THREE.Vector3(p[0], 0, p[1]));
+        const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal', 0.5);
+        totalLen = curve.getLength();
+        const segs = Math.max(8, Math.round(totalLen / 2.6));
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const pt = curve.getPoint(t);
+          const tan = curve.getTangent(t);
+          const tl = Math.hypot(tan.x, tan.z) || 1;
+          stations.push({
+            x: pt.x, z: pt.z,
+            tx: tan.x / tl, tz: tan.z / tl,
+            nx: -tan.z / tl, nz: tan.x / tl,
+            s: t * totalLen,
+            t,
+          });
+        }
+      } else {
+        const p0 = rawPath[0], p1 = rawPath[1];
+        const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+        totalLen = Math.hypot(dx, dz) || 1;
+        const segs = Math.max(6, Math.round(totalLen / 2.8));
+        const tx = dx / totalLen, tz = dz / totalLen;
+        const nx = -tz, nz = tx;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          stations.push({
+            x: p0[0] + dx * t, z: p0[1] + dz * t,
+            tx, tz, nx, nz,
+            s: t * totalLen,
+            t,
+          });
+        }
+      }
+
+      // Compute smooth base ground elevation along each station
+      stations.forEach((st) => { st.gy = getDem(st.x, st.z); });
+
+      // 1. Curved barrel-vault translucent blue-green glass roof surface
+      const archSegs = 10;
+      const gPos = [], gUvs = [], gIdx = [];
+      for (let i = 0; i < stations.length; i++) {
+        const st = stations[i];
+        for (let j = 0; j <= archSegs; j++) {
+          const u = -1 + (2 * j) / archSegs;
+          const lat = u * halfW;
+          const elev = st.gy + curbH + Math.cos(u * Math.PI * 0.5) * archH;
+          gPos.push(st.x + st.nx * lat, elev, st.z + st.nz * lat);
+          gUvs.push(st.s / 4.0, (j / archSegs) * 2.0);
+        }
+      }
+      const stride = archSegs + 1;
+      for (let i = 0; i < stations.length - 1; i++) {
+        for (let j = 0; j < archSegs; j++) {
+          const a = i * stride + j, b1 = a + 1, c1 = a + stride, d1 = c1 + 1;
+          gIdx.push(a, c1, b1, b1, c1, d1);
+        }
+      }
+      const gGeo = new THREE.BufferGeometry();
+      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+      gGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gUvs, 2));
+      gGeo.setIndex(gIdx);
+      gGeo.computeVertexNormals();
+      glassGeos.push(gGeo);
+
+      // 2. Low stone/concrete side retaining curb walls (both sides, grounded -1.2m below DEM, outward normals verified!)
+      [-1, 1].forEach((side) => {
+        const cPos = [], cIdx = [];
+        const offA = side * (halfW - 0.16);
+        const offB = side * (halfW + 0.22);
+        const lowOff = Math.min(offA, offB);
+        const highOff = Math.max(offA, offB);
+        for (let i = 0; i < stations.length; i++) {
+          const st = stations[i];
+          const yBot = st.gy - 1.2;
+          const yTop = st.gy + curbH;
+          const lx = st.x + st.nx * lowOff, lz = st.z + st.nz * lowOff;
+          const hx = st.x + st.nx * highOff, hz = st.z + st.nz * highOff;
+          // 0: lowBot, 1: lowTop, 2: highTop, 3: highBot
+          cPos.push(lx, yBot, lz, lx, yTop, lz, hx, yTop, hz, hx, yBot, hz);
+        }
+        for (let i = 0; i < stations.length - 1; i++) {
+          const a = i * 4, b = (i + 1) * 4;
+          // Top cap (+Y): (L0, H0, H1) & (L0, H1, L1)
+          cIdx.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+          // Low-n wall (-n): (L0_bot, L0_top, L1_top) & (L0_bot, L1_top, L1_bot)
+          cIdx.push(a + 0, a + 1, b + 1, a + 0, b + 1, b + 0);
+          // High-n wall (+n): (H0_bot, H1_bot, H1_top) & (H0_bot, H1_top, H0_top)
+          cIdx.push(a + 3, b + 3, b + 2, a + 3, b + 2, a + 2);
+        }
+        const cGeo = new THREE.BufferGeometry();
+        cGeo.setAttribute('position', new THREE.Float32BufferAttribute(cPos, 3));
+        cGeo.setIndex(cIdx);
+        cGeo.computeVertexNormals();
+        curbGeos.push(cGeo);
+      });
+
+      // 3. Recessed dark underground ramp asphalt floor surface beneath canopy (+Y upward normal!)
+      const rPos = [], rIdx = [];
+      for (let i = 0; i < stations.length; i++) {
+        const st = stations[i];
+        const yRamp = st.gy + 0.05;
+        rPos.push(
+          st.x - st.nx * (halfW - 0.18), yRamp, st.z - st.nz * (halfW - 0.18),
+          st.x + st.nx * (halfW - 0.18), yRamp, st.z + st.nz * (halfW - 0.18)
+        );
+      }
+      for (let i = 0; i < stations.length - 1; i++) {
+        const a = i * 2, b = (i + 1) * 2;
+        rIdx.push(a, a + 1, b + 1, a, b + 1, b);
+      }
+      const rGeo = new THREE.BufferGeometry();
+      rGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+      rGeo.setIndex(rIdx);
+      rGeo.computeVertexNormals();
+      rampGeos.push(rGeo);
+
+      // 4. Arched structural steel ribs (every ~3.8m) + longitudinal purlins
+      const ribInterval = Math.max(1, Math.round(3.8 / (totalLen / (stations.length - 1))));
+      for (let i = 0; i < stations.length; i++) {
+        const isEnd = i === 0 || i === stations.length - 1;
+        if (!isEnd && i % ribInterval !== 0) continue;
+        const st = stations[i];
+        const ribSteps = 8;
+        for (let j = 0; j < ribSteps; j++) {
+          const u0 = -1 + (2 * j) / ribSteps;
+          const u1 = -1 + (2 * (j + 1)) / ribSteps;
+          const x0 = st.x + st.nx * (u0 * halfW);
+          const y0 = st.gy + curbH + Math.cos(u0 * Math.PI * 0.5) * archH - 0.06;
+          const z0 = st.z + st.nz * (u0 * halfW);
+          const x1 = st.x + st.nx * (u1 * halfW);
+          const y1 = st.gy + curbH + Math.cos(u1 * Math.PI * 0.5) * archH - 0.06;
+          const z1 = st.z + st.nz * (u1 * halfW);
+          addSegmentBox(inst, 'darkMetalBoxesNoShadow', x0, y0, z0, x1, y1, z1, isEnd ? 0.22 : 0.14, isEnd ? 0.24 : 0.16, 0.08);
+        }
+      }
+      // Longitudinal steel purlins along crown & both eaves
+      for (let i = 0; i < stations.length - 1; i++) {
+        const s0 = stations[i], s1 = stations[i + 1];
+        [-1, 0, 1].forEach((u) => {
+          const x0 = s0.x + s0.nx * (u * halfW);
+          const y0 = s0.gy + curbH + Math.cos(u * Math.PI * 0.5) * archH - 0.05;
+          const z0 = s0.z + s0.nz * (u * halfW);
+          const x1 = s1.x + s1.nx * (u * halfW);
+          const y1 = s1.gy + curbH + Math.cos(u * Math.PI * 0.5) * archH - 0.05;
+          const z1 = s1.z + s1.nz * (u * halfW);
+          addSegmentBox(inst, 'darkMetalBoxesNoShadow', x0, y0, z0, x1, y1, z1, 0.13, 0.13, 0.08);
+        });
+      }
+
+      // 5. Recessed dark underground portal frame & warm night LED clearance bar at inner end
+      const endSt = stations[stations.length - 1];
+      const portalRotY = Math.atan2(endSt.tx, endSt.tz);
+      const pMat = makeTransformMatrix(endSt.x, endSt.gy, endSt.z, portalRotY);
+      inst.addUnder('darkMetalBoxesNoShadow', pMat, 0, 1.45, 0, 0, 0, 0, width - 0.6, 2.75, 0.35);
+      inst.addUnder('stepLightBoxes', pMat, 0, 2.72, -0.22, 0, 0, 0, width - 1.4, 0.12, 0.14);
+      // Warm interior guide light at entry end too
+      const startSt = stations[0];
+      const entryRotY = Math.atan2(startSt.tx, startSt.tz);
+      const eMat = makeTransformMatrix(startSt.x, startSt.gy, startSt.z, entryRotY);
+      inst.addUnder('stepLightBoxes', eMat, 0, curbH + archH - 0.35, 0.15, 0, 0, 0, width * 0.55, 0.10, 0.14);
+    });
+
+    const mergedGlass = mergeSingleMatGeometries(glassGeos);
+    if (mergedGlass) {
+      const m = new THREE.Mesh(mergedGlass, mats.garageGlassMat);
+      m.name = 'garage-canopies-glass';
+      m.receiveShadow = true;
+      root.add(m);
+    }
+    const mergedCurbs = mergeSingleMatGeometries(curbGeos);
+    if (mergedCurbs) {
+      const m = new THREE.Mesh(mergedCurbs, mats.stoneTrimMat);
+      m.name = 'garage-canopies-curbs';
+      m.castShadow = true;
+      m.receiveShadow = true;
+      root.add(m);
+    }
+    const mergedRamps = mergeSingleMatGeometries(rampGeos);
+    if (mergedRamps) {
+      const m = new THREE.Mesh(mergedRamps, mats.darkRampMat);
+      m.name = 'garage-canopies-ramps';
+      m.receiveShadow = true;
+      root.add(m);
+    }
+  }
+
+  /* Campus Auxiliary Structures (data.auxStructures): Gatehouse, Pavilion, 4-Bay Substation, Utility Box, Chiller Yards */
+  function buildAuxStructures(root, data, getDem, inst, mats, cameraOccluders) {
+    (data.auxStructures || []).forEach((aux) => {
+      const cx = aux.center[0], cz = aux.center[1];
+      const baseY = getDem(cx, cz);
+      const w = aux.width || 12;
+      const d = aux.depth || 12;
+      const h = aux.height || 6.0;
+      const rotY = aux.rotY || 0;
+
+      const ag = new THREE.Group();
+      ag.name = 'aux-' + aux.id;
+      ag.position.set(cx, baseY, cz);
+      ag.rotation.y = rotY;
+      const wMat = makeTransformMatrix(cx, baseY, cz, rotY);
+
+      if (aux.style === 'pitched-gatehouse') {
+        // Warm limestone west gatehouse/reception with pitched slate-tile roof & glowing windows
+        const bodyH = h - 1.8;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH + 2.0, d), [
+          mats.gardenFacadeMat, mats.gardenFacadeMat, mats.roofMat, mats.roofMat, mats.gardenFacadeMat, mats.gardenFacadeMat,
+        ]);
+        body.position.set(0, (bodyH - 2.0) * 0.5, 0);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        ag.add(body);
+        cameraOccluders.push(body);
+
+        // Granite plinth base & front glass entrance canopy
+        inst.addUnder('stoneBoxesShadow', wMat, 0, 0.2, 0, 0, 0, 0, w + 0.6, 0.8, d + 0.6);
+        inst.addUnder('darkMetalBoxesShadow', wMat, 0, 3.6, -d * 0.5 - 1.2, 0, 0, 0, 6.2, 0.22, 2.6);
+        inst.addUnder('canopyGlassBoxes', wMat, 0, 3.66, -d * 0.5 - 1.2, 0, 0, 0, 5.6, 0.08, 2.2);
+        inst.addUnder('doorBackAmenity', wMat, 0, 1.75, -d * 0.5 - 0.08, 0, 0, 0, 4.4, 3.1, 0.14);
+
+        // Pitched Chinese/slate hipped roof with overhanging eaves
+        const roofGeo = createHippedRoofGeometry(-w * 0.5 - 1.2, w * 0.5 + 1.2, -d * 0.5 - 1.2, d * 0.5 + 1.2, bodyH, 2.4, Math.min(w, d) * 0.42, d * 0.48);
+        const roofMesh = new THREE.Mesh(roofGeo, mats.chineseTileMat);
+        roofMesh.castShadow = true;
+        roofMesh.receiveShadow = true;
+        ag.add(roofMesh);
+        cameraOccluders.push(roofMesh);
+        inst.addUnder('darkWoodBoxes', wMat, 0, bodyH - 0.12, 0, 0, 0, 0, w + 2.5, 0.28, d + 2.5);
+      } else if (aux.style === 'pavilion') {
+        // Open-sided courtyard entrance pavilion with stone plinth, perimeter colonnade & pitched hipped roof
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 1.0, 2.3, d + 1.0), mats.stoneTrimMat);
+        plinth.position.set(0, -0.95, 0);
+        plinth.receiveShadow = true;
+        ag.add(plinth);
+
+        const eaveY = h - 1.4;
+        // 8 perimeter dark-wood/steel columns (skip mid-edge columns where an attached corridor connects!)
+        const colCoords = [
+          [-w * 0.44, -d * 0.44], [0, -d * 0.44], [w * 0.44, -d * 0.44],
+          [-w * 0.44, 0], [w * 0.44, 0],
+          [-w * 0.44, d * 0.44], [0, d * 0.44], [w * 0.44, d * 0.44],
+        ];
+        const cosP = Math.cos(rotY), sinP = Math.sin(rotY);
+        colCoords.forEach(([lx, lz]) => {
+          if (aux.corridors && aux.corridors.length) {
+            const wx = cx + lx * cosP + lz * sinP;
+            const wz = cz - lx * sinP + lz * cosP;
+            const blockedByCorridor = aux.corridors.some((cr) => (
+              (cr.start && Math.hypot(wx - cr.start[0], wz - cr.start[1]) < 1.35) ||
+              (cr.end && Math.hypot(wx - cr.end[0], wz - cr.end[1]) < 1.35)
+            ));
+            if (blockedByCorridor) return;
+          }
+          inst.addUnder('gardenColShafts', wMat, lx, eaveY * 0.5 + 0.1, lz, 0, 0, 0, 0.24, eaveY, 0.24);
+          inst.addUnder('colBases', wMat, lx, 0.3, lz, 0, 0, 0, 0.30, 0.24, 0.30);
+        });
+
+        // Sleek central glazed kiosk core inside pavilion
+        const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.42, eaveY - 0.2, d * 0.34), mats.gardenFacadeMat);
+        core.position.set(0, (eaveY - 0.2) * 0.5 + 0.18, 0);
+        core.castShadow = true;
+        ag.add(core);
+        cameraOccluders.push(core);
+
+        // Overhanging pitched pavilion roof + dark timber cornice fascia
+        const roofGeo = createHippedRoofGeometry(-w * 0.5 - 1.35, w * 0.5 + 1.35, -d * 0.5 - 1.35, d * 0.5 + 1.35, eaveY, 2.0, w * 0.46, d * 0.46);
+        const roofMesh = new THREE.Mesh(roofGeo, mats.chineseTileMat);
+        roofMesh.castShadow = true;
+        roofMesh.receiveShadow = true;
+        ag.add(roofMesh);
+        cameraOccluders.push(roofMesh);
+        inst.addUnder('darkWoodBoxes', wMat, 0, eaveY - 0.10, 0, 0, 0, 0, w + 2.8, 0.26, d + 2.8);
+
+        // Attached open-sided covered Chinese garden gallery wings (长廊)
+        (aux.corridors || []).forEach((cr) => {
+          if (!cr.start || !cr.end) return;
+          const dx = cr.end[0] - cr.start[0];
+          const dz = cr.end[1] - cr.start[1];
+          const len = Math.hypot(dx, dz);
+          if (len < 1.5) return;
+          const cw = cr.width || 4.2;
+          const cEaveY = cr.eaveY || 3.9;
+          const cRidgeH = cr.ridgeH || 1.25;
+          const ccx = (cr.start[0] + cr.end[0]) * 0.5;
+          const ccz = (cr.start[1] + cr.end[1]) * 0.5;
+          const cRotY = -Math.atan2(dz, dx);
+          const cBaseY = getDem(ccx, ccz);
+          const cMat = makeTransformMatrix(ccx, cBaseY, ccz, cRotY);
+
+          const cg = new THREE.Group();
+          cg.name = 'aux-corridor-' + (cr.id || 'wing');
+          cg.position.set(ccx, cBaseY, ccz);
+          cg.rotation.y = cRotY;
+
+          // Terrain-draped walkable granite gallery deck (top flush at getDem + 0.08, matching collision 1:1)
+          const cosC = Math.cos(cRotY), sinC = Math.sin(cRotY);
+          const segX = Math.max(4, Math.ceil((len + 0.4) / 1.5));
+          const segZ = Math.max(2, Math.ceil((cw + 0.4) / 1.5));
+          const deckGeo = new THREE.BoxGeometry(len + 0.4, 1.56, cw + 0.4, segX, 1, segZ);
+          const dPos = deckGeo.attributes.position;
+          for (let vi = 0; vi < dPos.count; vi++) {
+            const dlx = dPos.getX(vi);
+            const dly = dPos.getY(vi);
+            const dlz = dPos.getZ(vi);
+            const dwx = ccx + dlx * cosC + dlz * sinC;
+            const dwz = ccz - dlx * sinC + dlz * cosC;
+            const localGround = getDem(dwx, dwz) - cBaseY;
+            dPos.setY(vi, dly > 0 ? localGround + 0.08 : localGround - 1.48);
+          }
+          deckGeo.computeVertexNormals();
+          const deck = new THREE.Mesh(deckGeo, mats.stoneTrimMat);
+          deck.receiveShadow = true;
+          cg.add(deck);
+
+          // Paired colonnade pillars along both gallery edges (open walkable central promenade)
+          const bays = Math.max(2, Math.round(len / (cr.baySpacing || 3.4)));
+          const colLat = cw * 0.43;
+          for (let bi = 0; bi <= bays; bi++) {
+            const lx = -len * 0.5 + (bi / bays) * len;
+            for (const side of [-1, 1]) {
+              const lz = side * colLat;
+              const cwx = ccx + lx * cosC + lz * sinC;
+              const cwz = ccz - lx * sinC + lz * cosC;
+              const colDeckY = getDem(cwx, cwz) - cBaseY + 0.08;
+              const shaftH = Math.max(1.2, cEaveY - colDeckY);
+              inst.addUnder('gardenColShafts', cMat, lx, colDeckY + shaftH * 0.5, lz, 0, 0, 0, 0.19, shaftH, 0.19);
+              inst.addUnder('colBases', cMat, lx, colDeckY + 0.10, lz, 0, 0, 0, 0.25, 0.20, 0.25);
+            }
+            // Transverse timber tie-beam spanning gallery width
+            inst.addUnder('darkWoodBoxes', cMat, lx, cEaveY - 0.14, 0, 0, 0, 0, 0.20, 0.22, cw + 0.35);
+          }
+
+          // Longitudinal wood eaves beams along both sides
+          for (const side of [-1, 1]) {
+            inst.addUnder('darkWoodBoxes', cMat, 0, cEaveY - 0.14, side * colLat, 0, 0, 0, len + 0.9, 0.24, 0.22);
+          }
+
+          // Continuous pitched Chinese tiled corridor roof with overhanging eaves
+          const ovX = 0.55;
+          const ovZ = 0.85;
+          const cRoofGeo = createHippedRoofGeometry(
+            -len * 0.5 - ovX, len * 0.5 + ovX,
+            -cw * 0.5 - ovZ, cw * 0.5 + ovZ,
+            cEaveY, cRidgeH,
+            Math.min(len * 0.25, cw * 0.48), cw * 0.5 + ovZ - 0.12
+          );
+          const cRoof = new THREE.Mesh(cRoofGeo, mats.chineseTileMat);
+          cRoof.castShadow = true;
+          cRoof.receiveShadow = true;
+          cg.add(cRoof);
+          cameraOccluders.push(cRoof);
+          root.add(cg);
+        });
+      } else if (aux.style === 'substation-4bay') {
+        // 4-bay bright white architectural utility/substation building with 4 distinct pitched roof bays & louvers
+        const bays = aux.bays || 4;
+        const wallH = h - 1.8;
+        const mainBody = new THREE.Mesh(new THREE.BoxGeometry(w, wallH + 2.2, d), mats.whiteUtilMat);
+        mainBody.position.set(0, (wallH - 2.2) * 0.5, 0);
+        mainBody.castShadow = true;
+        mainBody.receiveShadow = true;
+        ag.add(mainBody);
+        cameraOccluders.push(mainBody);
+
+        // Perimeter stone plinth & dark parapet trim
+        inst.addUnder('stoneBoxesShadow', wMat, 0, 0.35, 0, 0, 0, 0, w + 0.6, 0.9, d + 0.6);
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, 0, wallH + 0.1, 0, 0, 0, 0, w + 0.4, 0.22, d + 0.4);
+
+        // 4 distinct white pitched gable/hipped roof bays spanning along the depth
+        const bayD = d / bays;
+        for (let i = 0; i < bays; i++) {
+          const z0 = -d * 0.5 + i * bayD + 0.25;
+          const z1 = -d * 0.5 + (i + 1) * bayD - 0.25;
+          const bGeo = createHippedRoofGeometry(-w * 0.5 + 0.2, w * 0.5 - 0.2, z0, z1, wallH + 0.12, 1.85, 1.2, bayD * 0.44);
+          const bMesh = new THREE.Mesh(bGeo, mats.whiteRoofMat);
+          bMesh.castShadow = true;
+          bMesh.receiveShadow = true;
+          ag.add(bMesh);
+          cameraOccluders.push(bMesh);
+
+          // Industrial aluminum ventilation louvers on both long facades per bay
+          const bz = (z0 + z1) * 0.5;
+          const louverL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.6, bayD * 0.58), mats.louverMat);
+          louverL.position.set(-w * 0.5 - 0.04, wallH * 0.62, bz);
+          ag.add(louverL);
+          const louverR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.6, bayD * 0.58), mats.louverMat);
+          louverR.position.set(w * 0.5 + 0.04, wallH * 0.62, bz);
+          ag.add(louverR);
+          // Steel double service door on east/west bay base
+          inst.addUnder('darkMetalBoxesNoShadow', wMat, -w * 0.5 - 0.06, 1.45, bz, 0, 0, 0, 0.16, 2.6, 2.4);
+        }
+      } else if (aux.style === 'utility-box') {
+        // Clean white architectural utility building with louvers, parapet & rooftop vents
+        const body = new THREE.Mesh(new THREE.BoxGeometry(w, h + 2.2, d), mats.whiteUtilMat);
+        body.position.set(0, (h - 2.2) * 0.5, 0);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        ag.add(body);
+        cameraOccluders.push(body);
+
+        // Crisp dark parapet cap & horizontal reveal band
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, 0, h + 0.14, 0, 0, 0, 0, w + 0.36, 0.26, d + 0.36);
+        inst.addUnder('stoneBoxesNoShadow', wMat, 0, h * 0.55, 0, 0, 0, 0, w + 0.18, 0.22, d + 0.18);
+
+        // Louvered vents along long sides & rooftop exhaust hoods
+        const louvCount = Math.max(2, Math.round(d / 8));
+        for (let i = 0; i < louvCount; i++) {
+          const lz = -d * 0.5 + ((i + 0.5) / louvCount) * d;
+          [-1, 1].forEach((side) => {
+            const lv = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.2, 4.2), mats.louverMat);
+            lv.position.set(side * (w * 0.5 + 0.03), h * 0.68, lz);
+            ag.add(lv);
+          });
+          inst.addUnder('roofEquipBoxes', wMat, 0, h + 0.72, lz, 0, 0, 0, 2.4, 1.1, 2.6);
+        }
+      } else if (aux.style === 'chiller-yard') {
+        // J-zone Industrial Chiller / Cooling Tower Array: louvered acoustic screen + cooling towers + fan grilles + pipes
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 2.2, d + 0.6), mats.stoneTrimMat);
+        pad.position.set(0, -0.98, 0);
+        pad.receiveShadow = true;
+        ag.add(pad);
+
+        // Perimeter louvered acoustic screen wall (height 3.4m)
+        const wallH = 3.4;
+        const wallThick = 0.26;
+        const wNorth = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, wallThick), mats.louverMat);
+        wNorth.position.set(0, wallH * 0.5 + 0.12, -d * 0.5);
+        wNorth.castShadow = true;
+        ag.add(wNorth);
+        const wSouth = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, wallThick), mats.louverMat);
+        wSouth.position.set(0, wallH * 0.5 + 0.12, d * 0.5);
+        wSouth.castShadow = true;
+        ag.add(wSouth);
+        const wWest = new THREE.Mesh(new THREE.BoxGeometry(wallThick, wallH, d), mats.louverMat);
+        wWest.position.set(-w * 0.5, wallH * 0.5 + 0.12, 0);
+        wWest.castShadow = true;
+        ag.add(wWest);
+        const wEast = new THREE.Mesh(new THREE.BoxGeometry(wallThick, wallH, d), mats.louverMat);
+        wEast.position.set(w * 0.5, wallH * 0.5 + 0.12, 0);
+        wEast.castShadow = true;
+        ag.add(wEast);
+        cameraOccluders.push(wNorth, wSouth, wWest, wEast);
+
+        // Top frame rail on screen wall
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, 0, wallH + 0.18, -d * 0.5, 0, 0, 0, w + 0.2, 0.18, 0.34);
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, 0, wallH + 0.18, d * 0.5, 0, 0, 0, w + 0.2, 0.18, 0.34);
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, -w * 0.5, wallH + 0.18, 0, 0, 0, 0, 0.34, 0.18, d + 0.2);
+        inst.addUnder('darkMetalBoxesNoShadow', wMat, w * 0.5, wallH + 0.18, 0, 0, 0, 0, 0.34, 0.18, d + 0.2);
+
+        // Cooling tower array arranged in neat 2-row grid
+        const units = aux.units || 6;
+        const alongX = w >= d;
+        const cols = alongX ? Math.ceil(units / 2) : 2;
+        const rows = alongX ? 2 : Math.ceil(units / 2);
+        const cellW = (w - 3.6) / cols;
+        const cellD = (d - 3.6) / rows;
+        const unitW = Math.min(cellW * 0.78, 5.4);
+        const unitD = Math.min(cellD * 0.78, 5.4);
+        const unitH = Math.max(3.6, h - 1.1);
+        const fanRad = Math.min(unitW, unitD) * 0.36;
+
+        let placed = 0;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (placed >= units) break;
+            placed++;
+            const ux = -w * 0.5 + 1.8 + (c + 0.5) * cellW;
+            const uz = -d * 0.5 + 1.8 + (r + 0.5) * cellD;
+
+            // Cooling tower metal casing
+            inst.addUnder('roofEquipBoxes', wMat, ux, unitH * 0.5 + 0.15, uz, 0, 0, 0, unitW, unitH, unitD);
+            // Cylindrical fan cowl shroud atop cooling tower
+            inst.addUnder('planterCyls', wMat, ux, unitH + 0.65, uz, 0, 0, 0, fanRad, 1.05, fanRad);
+            // Dark recessed fan well & cross fan-blade grille bars inside cowl
+            inst.addUnder('darkMetalCyls', wMat, ux, unitH + 0.92, uz, 0, 0, 0, fanRad * 0.86, 0.35, fanRad * 0.86);
+            inst.addUnder('chromeBoxes', wMat, ux, unitH + 1.14, uz, 0, 0, 0, fanRad * 1.75, 0.06, 0.14);
+            inst.addUnder('chromeBoxes', wMat, ux, unitH + 1.14, uz, 0, Math.PI * 0.5, 0, fanRad * 1.75, 0.06, 0.14);
+          }
+        }
+        // Chilled-water header pipes running down the central service aisle
+        if (alongX) {
+          inst.addUnder('chromeCyls', wMat, 0, 2.2, -0.45, 0, 0, Math.PI * 0.5, 0.16, w - 2.4, 0.16);
+          inst.addUnder('chromeCyls', wMat, 0, 2.2, 0.45, 0, 0, Math.PI * 0.5, 0.16, w - 2.4, 0.16);
+        } else {
+          inst.addUnder('chromeCyls', wMat, -0.45, 2.2, 0, Math.PI * 0.5, 0, 0, 0.16, d - 2.4, 0.16);
+          inst.addUnder('chromeCyls', wMat, 0.45, 2.2, 0, Math.PI * 0.5, 0, 0, 0.16, d - 2.4, 0.16);
+        }
+      }
+
+      root.add(ag);
+    });
   }
 
   /* Compute best outward facade point for mounting building nameplate sign */
@@ -1169,10 +2589,109 @@ window.BeiyanApp = window.BeiyanApp || {};
     const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf2eee6, roughness: 0.35, metalness: 0.08 });
     const parasolMat = new THREE.MeshStandardMaterial({ color: 0xf5efe2, roughness: 0.85, side: THREE.DoubleSide });
 
+    // Procedural architectural materials for new satellite-aligned features (100% offline CanvasTextures)
+    const solarPanelTex = createSolarPanelTexture();
+    const solarPanelMat = new THREE.MeshStandardMaterial({
+      map: solarPanelTex,
+      color: 0xffffff,
+      roughness: 0.24,
+      metalness: 0.55,
+      envMapIntensity: 1.45,
+    });
+    const metalRoofTex = createMetalSeamRoofTexture();
+    const metalRoofMat = new THREE.MeshStandardMaterial({
+      map: metalRoofTex,
+      color: 0xc8cfd6,
+      roughness: 0.48,
+      metalness: 0.42,
+    });
+    const chineseTileTex = createChineseTileRoofTexture();
+    const chineseTileMat = new THREE.MeshStandardMaterial({
+      map: chineseTileTex,
+      color: 0xcfd4da,
+      roughness: 0.78,
+      metalness: 0.14,
+    });
+    const gardenFacadePack = createGardenFacadeTextures();
+    const gardenFacadeMat = new THREE.MeshStandardMaterial({
+      map: gardenFacadePack.map,
+      emissive: new THREE.Color(0xffe1ad),
+      emissiveMap: gardenFacadePack.emissiveMap,
+      emissiveIntensity: 0.0,
+      roughness: 0.74,
+      metalness: 0.12,
+    });
+    facadeMats.push(gardenFacadeMat);
+
+    const garageGlassTex = createGarageGlassTexture();
+    const garageGlassMat = new THREE.MeshPhysicalMaterial({
+      map: garageGlassTex,
+      color: 0x7ad0de,
+      roughness: 0.12,
+      metalness: 0.18,
+      transmission: 0.22,
+      transparent: true,
+      opacity: 0.66,
+      side: THREE.DoubleSide,
+      envMapIntensity: 1.4,
+    });
+    const darkRampMat = new THREE.MeshStandardMaterial({
+      color: 0x262b31,
+      roughness: 0.92,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1.5,
+      polygonOffsetUnits: -4,
+    });
+    const louverTex = createLouverTexture();
+    const louverMat = new THREE.MeshStandardMaterial({
+      map: louverTex,
+      color: 0xd0d4d8,
+      roughness: 0.58,
+      metalness: 0.36,
+    });
+    const whiteUtilMat = new THREE.MeshStandardMaterial({
+      color: 0xeaeae6,
+      roughness: 0.76,
+      metalness: 0.06,
+    });
+    const whiteRoofMat = new THREE.MeshStandardMaterial({
+      color: 0xe3e5e8,
+      roughness: 0.84,
+      metalness: 0.08,
+    });
+    const atriumGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xe6dcc9,
+      emissive: new THREE.Color(0xffd28a),
+      emissiveIntensity: 0.18,
+      roughness: 0.65,
+    });
+    doorGlowList.push(atriumGlowMat);
+
+    const archMats = {
+      solarPanelTex,
+      solarPanelMat,
+      metalRoofMat,
+      chineseTileMat,
+      gardenFacadeMat,
+      garageGlassMat,
+      darkRampMat,
+      louverMat,
+      whiteUtilMat,
+      whiteRoofMat,
+      atriumGlowMat,
+      skylightMat,
+      stoneTrimMat,
+      darkMetalMat,
+      darkWoodMat,
+      roofMat,
+    };
+
     const sharedDoorMats = {
       darkMetal: darkMetalMat,
       stoneTrim: stoneTrimMat,
       darkWood: darkWoodMat,
+      atriumGlowMat,
       chrome: new THREE.MeshStandardMaterial({ color: 0xe2e6ea, roughness: 0.22, metalness: 0.88, envMapIntensity: 1.4 }),
       doorGlass: new THREE.MeshPhysicalMaterial({
         color: 0x7da8c2,
@@ -1212,9 +2731,12 @@ window.BeiyanApp = window.BeiyanApp || {};
       'SE-A': [{ edge: 7, t: 0.5, main: true }, { edge: 2, t: 0.5, main: false }],
       'SE-B': [{ edge: 15, t: 0.5, main: true }, { edge: 0, t: 0.5, main: false }],
       Q27:    [{ edge: 4, t: 0.5, main: true }, { edge: 13, t: 0.5, main: false }],
-      // K-zone buildings
-      'K-EXH': [{ edge: 17, t: 0.5, main: true }, { edge: 14, t: 0.5, main: false }],
-      'K-RD':  [{ edge: 5, t: 0.5, main: true }, { edge: 4, t: 0.5, main: false }],
+      // K-zone buildings & north garden reception complex
+      'K-EXH':    [{ edge: 17, t: 0.5, main: true }, { edge: 14, t: 0.5, main: false }],
+      'K-RD':     [{ edge: 5, t: 0.5, main: true }, { edge: 4, t: 0.5, main: false }],
+      'K-N-MAIN': [{ edge: 8, t: 0.5, main: true }, { edge: 2, t: 0.5, main: false }],
+      'K-N-WEST': [{ edge: 2, t: 0.5, main: true }],
+      'K-N-EAST': [{ edge: 3, t: 0.5, main: true }],
       // J-zone buildings (solid West/East walls on hollow buildings; South edge used for upper sign)
       Q5:      [{ edge: 6, t: 0.5, main: true, signEdge: 3 }, { edge: 2, t: 0.5, main: false }],
       Q6:      [{ edge: 6, t: 0.5, main: true, signEdge: 3 }, { edge: 2, t: 0.5, main: false }],
@@ -1346,12 +2868,14 @@ window.BeiyanApp = window.BeiyanApp || {};
     // ---------------------------------------------------------
     const focusX = -15;
     const focusZ = -35;
+    const buildingBaseYById = Object.create(null);
 
     data.buildings.forEach((b, idx) => {
       const group = new THREE.Group();
       group.name = 'building-' + b.id;
 
-      const isAmenity = b.type === 'amenity';
+      const isGarden = b.roofStyle === 'pitched-chinese' || b.type === 'garden-hall' || b.type === 'garden-pavilion';
+      const isAmenity = b.type === 'amenity' || isGarden;
       const isExhibition = b.type === 'exhibition';
       const hasHoles = !!(b.holes && b.holes.length);
 
@@ -1359,31 +2883,51 @@ window.BeiyanApp = window.BeiyanApp || {};
       const bBaseY = (collision && typeof collision.getBuildingBaseY === 'function')
         ? collision.getBuildingBaseY(b)
         : computeFallbackBuildingBaseY(b);
+      buildingBaseYById[b.id] = bBaseY;
       group.position.y = bBaseY;
 
       const clearH = b.groundClearHeight || 4.4;
       const totalH = b.height;
-      const upperH = Math.max(5.4, totalH - clearH);
-      const texPack = isExhibition && textures.exhibitionFacade
-        ? textures.exhibitionFacade
-        : (isAmenity
-          ? textures.amenityFacade
-          : (idx % 2 === 0 ? textures.officeFacade : textures.officeFacadeAlt));
+      const upperH = Math.max(4.6, totalH - clearH);
+      let sideMat;
+      if (isGarden) {
+        const gm = gardenFacadePack.map.clone();
+        gm.needsUpdate = true;
+        gm.repeat.set(1 / 14, 1 / 7.8);
+        const gem = gardenFacadePack.emissiveMap.clone();
+        gem.needsUpdate = true;
+        gem.repeat.set(1 / 14, 1 / 7.8);
+        sideMat = new THREE.MeshStandardMaterial({
+          map: gm,
+          emissive: new THREE.Color(0xffe1ad),
+          emissiveMap: gem,
+          emissiveIntensity: 0.0,
+          roughness: 0.74,
+          metalness: 0.12,
+        });
+        facadeMats.push(sideMat);
+      } else {
+        const texPack = isExhibition && textures.exhibitionFacade
+          ? textures.exhibitionFacade
+          : (isAmenity
+            ? textures.amenityFacade
+            : (idx % 2 === 0 ? textures.officeFacade : textures.officeFacadeAlt));
 
-      // ExtrudeGeometry uses world meters directly as side UVs -> scale repeats to realistic bay & floor sizes!
-      const sideMat = cloneFacadeMat(
-        texPack,
-        isAmenity,
-        isExhibition ? 1 / 28 : (isAmenity ? 1 / 22 : 1 / 26),
-        isExhibition ? 1 / 12.8 : (isAmenity ? 1 / 9.2 : 1 / 13.6)
-      );
+        // ExtrudeGeometry uses world meters directly as side UVs -> scale repeats to realistic bay & floor sizes!
+        sideMat = cloneFacadeMat(
+          texPack,
+          isAmenity,
+          isExhibition ? 1 / 28 : (isAmenity ? 1 / 22 : 1 / 26),
+          isExhibition ? 1 / 12.8 : (isAmenity ? 1 / 9.2 : 1 / 13.6)
+        );
+      }
 
-      // A. Ground-floor recessed lobby core (deepened to -4.4m on non-Q13 so steep slopes never show gaps!)
+      // A. Ground-floor recessed lobby core (deepened to -4.4m on non-Q13; stops 3cm below clearH to prevent z-fighting with upper soffit!)
       const lobbyBaseY = b.id === 'Q13' ? -2.2 : -4.4;
       const coreList = (b.corePolygons && b.corePolygons.length) ? b.corePolygons : [b.corePolygon];
       coreList.forEach((cp) => {
         if (!cp || cp.length < 3) return;
-        const lobbyGeo = createExtrudedPrism(cp, lobbyBaseY, clearH - lobbyBaseY, false);
+        const lobbyGeo = createExtrudedPrism(cp, lobbyBaseY, (clearH - 0.03) - lobbyBaseY, false);
         const lobbyMesh = new THREE.Mesh(lobbyGeo, [roofMat, isAmenity ? amenityLobbyMat : officeLobbyMat]);
         lobbyMesh.castShadow = true;
         lobbyMesh.receiveShadow = true;
@@ -1399,17 +2943,18 @@ window.BeiyanApp = window.BeiyanApp || {};
         else officeApronGeos.push(apronGeo);
       }
 
-      // C. Perimeter colonnade structural columns -> batched into 2 global InstancedMeshes (shafts + bases)
-      const colRadius = isExhibition ? 0.46 : (isAmenity ? 0.42 : 0.36);
+      // C. Perimeter colonnade structural columns -> batched into global InstancedMeshes (warm timber for K-north garden halls!)
+      const colRadius = isExhibition ? 0.46 : (isGarden ? 0.30 : (isAmenity ? 0.42 : 0.36));
+      const colBucket = isGarden ? 'gardenColShafts' : 'colShafts';
       (b.columns || []).forEach((pt) => {
         const inSunken = b.id === 'Q13' && pt[0] < 13.2 && pt[1] > -78.2 && pt[1] < -21.2;
         const cH = inSunken ? clearH + 2.2 : clearH;
         const baseY = inSunken ? -2.2 : 0;
-        inst.add('colShafts', pt[0], bBaseY + baseY + cH * 0.5, pt[1], 0, 0, 0, colRadius, cH, colRadius);
+        inst.add(colBucket, pt[0], bBaseY + baseY + cH * 0.5, pt[1], 0, 0, 0, colRadius, cH, colRadius);
         inst.add('colBases', pt[0], bBaseY + baseY + 0.16, pt[1], 0, 0, 0, colRadius, 0.28, colRadius);
       });
 
-      // D. Upper floors (full real OSM footprint with inner courtyard holes for Q5/Q6/Q7/Q9!)
+      // D. Upper floors (full real OSM footprint with normalized inner courtyard holes for SE-A/Q5/Q6/Q7/Q9!)
       const upperGeo = createExtrudedPrism(b.polygon, clearH, upperH, false, b.holes);
       const upperMesh = new THREE.Mesh(upperGeo, [roofMat, sideMat]);
       upperMesh.castShadow = true;
@@ -1418,46 +2963,66 @@ window.BeiyanApp = window.BeiyanApp || {};
       cameraOccluders.push(upperMesh);
 
       // E. Architectural horizontal trims, vertical sun-shading fins & parapet cornice -> InstancedMeshes!
-      const trimPolys = hasHoles ? [b.polygon].concat(b.holes) : [b.polygon];
-      const numUpperLevels = Math.max(2, b.levels - 1);
-      trimPolys.forEach((tp, tpIdx) => {
-        const isHole = tpIdx > 0;
-        collectEdgeTrimInstances(inst, tp, bBaseY + clearH + 0.12, 0.42, 'stoneBoxesNoShadow', isExhibition ? 0.64 : 0.46);
-        for (let lv = 1; lv < numUpperLevels; lv++) {
-          const ly = clearH + (upperH / numUpperLevels) * lv;
-          collectEdgeTrimInstances(inst, tp, bBaseY + ly, 0.24, 'stoneBoxesNoShadow', 0.32);
-        }
-        // Roof parapet wall (casts shadow) + thin dark metal coping (no shadow)
-        collectEdgeTrimInstances(inst, tp, bBaseY + totalH + 0.45, 0.95, 'stoneBoxesShadow', isExhibition ? 0.72 : 0.58);
-        collectEdgeTrimInstances(inst, tp, bBaseY + totalH + 0.94, 0.14, 'darkMetalBoxesNoShadow', isExhibition ? 0.84 : 0.68);
+      if (!isGarden) {
+        const trimPolys = hasHoles ? [b.polygon].concat(b.holes) : [b.polygon];
+        const numUpperLevels = Math.max(2, b.levels - 1);
+        trimPolys.forEach((rawTp, tpIdx) => {
+          const isHole = tpIdx > 0;
+          // Normalize winding so outward normal (dz,-dx) always faces open air (outward for outer poly, inward for hole)
+          const tpArea = signedAreaXZ(rawTp);
+          const tp = (isHole ? tpArea > 0 : tpArea < 0) ? rawTp.slice().reverse() : rawTp;
 
-        // Vertical architectural stone/aluminum facade pilasters
-        for (let i = 0; i < tp.length; i++) {
-          const p1 = tp[i];
-          const p2 = tp[(i + 1) % tp.length];
-          const dx = p2[0] - p1[0], dz = p2[1] - p1[1];
-          const len = Math.hypot(dx, dz);
-          if (len < 6) continue;
-          const nx = dz / len, nz = -dx / len;
-          const finYaw = -Math.atan2(dz, dx);
-          const step = isExhibition ? 7.0 : (isAmenity ? 6.2 : 5.4);
-          const count = Math.floor(len / step);
-          for (let k = 1; k < count; k++) {
-            const t = k / count;
-            inst.add(
-              'fins',
-              p1[0] + dx * t + nx * (isHole ? 0.18 : 0.2),
-              bBaseY + clearH + upperH * 0.5,
-              p1[1] + dz * t + nz * (isHole ? 0.18 : 0.2),
-              0, finYaw, 0,
-              1, upperH, 1
-            );
+          collectEdgeTrimInstances(inst, tp, bBaseY + clearH + 0.12, 0.42, 'stoneBoxesNoShadow', isExhibition ? 0.64 : 0.46);
+          for (let lv = 1; lv < numUpperLevels; lv++) {
+            const ly = clearH + (upperH / numUpperLevels) * lv;
+            collectEdgeTrimInstances(inst, tp, bBaseY + ly, 0.24, 'stoneBoxesNoShadow', 0.32);
           }
-        }
-      });
+          // Roof parapet wall (casts shadow) + thin dark metal coping (no shadow)
+          collectEdgeTrimInstances(inst, tp, bBaseY + totalH + 0.45, 0.95, 'stoneBoxesShadow', isExhibition ? 0.72 : 0.58);
+          collectEdgeTrimInstances(inst, tp, bBaseY + totalH + 0.94, 0.14, 'darkMetalBoxesNoShadow', isExhibition ? 0.84 : 0.68);
 
-      // F. Rooftop mechanical penthouse & skylight details (instanced, seated inside solid roof polygon)
-      if (b.id !== 'J-AUX' && b.id !== 'Q27' && collision && collision.pointInPolygon) {
+          // Vertical architectural stone/aluminum facade pilasters
+          for (let i = 0; i < tp.length; i++) {
+            const p1 = tp[i];
+            const p2 = tp[(i + 1) % tp.length];
+            const dx = p2[0] - p1[0], dz = p2[1] - p1[1];
+            const len = Math.hypot(dx, dz);
+            if (len < 6) continue;
+            const nx = dz / len, nz = -dx / len;
+            const finYaw = -Math.atan2(dz, dx);
+            const step = isExhibition ? 7.0 : (isAmenity ? 6.2 : 5.4);
+            const count = Math.floor(len / step);
+            for (let k = 1; k < count; k++) {
+              const t = k / count;
+              inst.add(
+                'fins',
+                p1[0] + dx * t + nx * (isHole ? 0.18 : 0.2),
+                bBaseY + clearH + upperH * 0.5,
+                p1[1] + dz * t + nz * (isHole ? 0.18 : 0.2),
+                0, finYaw, 0,
+                1, upperH, 1
+              );
+            }
+          }
+        });
+      } else {
+        // Warm timber fascia & carved stone base trims for K-zone north garden buildings
+        collectEdgeTrimInstances(inst, b.polygon, bBaseY + clearH - 0.12, 0.28, 'darkWoodBoxes', 0.36);
+      }
+
+      // F. Bespoke Rooftop Architecture OR generic mechanical penthouse & skylight details
+      const hasCustomRoof = !!(b.hasSolarRoof || b.roofStyle === 'hip-pyramid-rotunda' || b.roofStyle === 'grid-skylight' || isGarden || b.id === 'Q27' || b.id === 'J-AUX');
+      if (b.hasSolarRoof) {
+        buildSEBRoofFeatures(group, b, bBaseY, inst, archMats, cameraOccluders);
+      } else if (b.roofStyle === 'hip-pyramid-rotunda') {
+        buildKEXHRoofFeatures(group, b, bBaseY, inst, archMats, cameraOccluders);
+      } else if (isGarden) {
+        buildGardenBuildingRoof(group, b, bBaseY, inst, archMats, cameraOccluders);
+      } else if (b.roofStyle === 'grid-skylight') {
+        buildQ9GridSkylight(group, b, bBaseY, inst, archMats, cameraOccluders);
+      }
+
+      if (!hasCustomRoof && collision && collision.pointInPolygon) {
         const isInsideSolidRoof = (x, z) => {
           if (!collision.pointInPolygon(x, z, b.polygon)) return false;
           if (b.holes) {
@@ -1583,8 +3148,9 @@ window.BeiyanApp = window.BeiyanApp || {};
         });
       }
 
-      // F3. K-EXH Modern South Arrival Plaza (DEM-draped subdivided slab merged with seasonal plaza material)
-      if (b.id === 'K-EXH') {
+      // F3. K-EXH Modern South Arrival Plaza (only emit legacy slab when data.plazas does not supply PLAZA_K_EXH_SOUTH)
+      const hasDataKExhPlaza = !!(data.plazas && data.plazas.some((p) => p.id === 'PLAZA_K_EXH_SOUTH'));
+      if (b.id === 'K-EXH' && !hasDataKExhPlaza) {
         const minX = -15, maxX = 99, minZ = -366, maxZ = -324;
         const sx = 24, sz = 10;
         const cols = sx + 1, rows = sz + 1;
@@ -1620,7 +3186,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       // G. Crisp building nameplate sign facing plaza / road + Real directional glass entrance doors!
       const entSpecs = REAL_ENTRANCES[b.id];
       if (b.id === 'Q13') {
-        buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedDoorMats, signMats, collision);
+        buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedDoorMats, signMats, collision, data.creek && data.creek.cascade);
         const mount = findSignMount(b.polygon, focusX, focusZ);
         if (mount) {
           const stex = textures.createBuildingSignTexture('Q13', '综合楼 · B1滨水 / 1F正门', '#c7000b');
@@ -1677,26 +3243,28 @@ window.BeiyanApp = window.BeiyanApp || {};
           collectPlinthEntranceStair(inst, b, bBaseY, outerAnchor, doorW + (es.main ? 1.6 : 1.0), collision, getDem);
         });
 
-        // Crisp upper facade building nameplate
+        // Crisp upper facade building nameplate (understated bronze plaque for K-north garden hall; skip pavilions)
         const signEdgeIdx = entSpecs
           ? (typeof entSpecs[0].signEdge === 'number' ? entSpecs[0].signEdge : entSpecs[0].edge)
           : null;
         const mount = signEdgeIdx !== null
           ? getEdgeDoorAnchor(b.polygon, signEdgeIdx, entSpecs[0].t)
           : findSignMount(b.polygon, focusX, focusZ);
-        if (mount) {
+        if (mount && b.type !== 'garden-pavilion') {
           const sub = b.id === 'Q27'
             ? '研发综合楼 · 7F（1F 咖啡厅/图书馆）'
             : (isExhibition
               ? 'HUAWEI BEIJING EXHIBITION CENTER'
-              : (b.id === 'K-RD'
-                ? '研发办公楼 · 5F'
-                : (b.id === 'Q9'
-                  ? 'J区综合楼 / 员工餐厅 · 3F'
-                  : (hasHoles
-                    ? 'J区 8字形双中庭研发楼 · ' + b.levels + 'F'
-                    : (b.id.startsWith('SE-') ? '研发办公楼' : '研发办公楼 · ' + b.levels + 'F')))));
-          const stex = textures.createBuildingSignTexture(b.shortName, sub, '#c7000b');
+              : (isGarden
+                ? 'K区北侧园林接待中心 · GARDEN RECEPTION'
+                : (b.id === 'K-RD'
+                  ? '研发办公楼 · 5F'
+                  : (b.id === 'Q9'
+                    ? 'J区综合楼 / 员工餐厅 · 3F'
+                    : (hasHoles
+                      ? (b.id === 'SE-A' ? '东南侧中庭研发楼 · ' + b.levels + 'F' : 'J区 8字形双中庭研发楼 · ' + b.levels + 'F')
+                      : (b.id.startsWith('SE-') ? '研发办公楼 · ' + b.levels + 'F' : '研发办公楼 · ' + b.levels + 'F'))))));
+          const stex = textures.createBuildingSignTexture(b.shortName, sub, isGarden ? '#7a5230' : '#c7000b');
           const sMat = new THREE.MeshStandardMaterial({
             map: stex,
             emissive: new THREE.Color(0xffffff),
@@ -1706,12 +3274,12 @@ window.BeiyanApp = window.BeiyanApp || {};
             metalness: 0.2,
           });
           signMats.push(sMat);
-          const sW = isExhibition ? 10.2 : 7.6;
-          const sH = isExhibition ? 2.9 : 2.5;
+          const sW = isExhibition ? 10.2 : (isGarden ? 6.8 : 7.6);
+          const sH = isExhibition ? 2.9 : (isGarden ? 1.85 : 2.5);
           const sBoard = new THREE.Mesh(unitBoxGeo, [
             darkMetalMat, darkMetalMat, darkMetalMat, darkMetalMat, sMat, darkMetalMat,
           ]);
-          sBoard.position.set(mount.x + mount.nx * 0.34, clearH + (isExhibition ? 2.1 : 1.7), mount.z + mount.nz * 0.34);
+          sBoard.position.set(mount.x + mount.nx * 0.34, clearH + (isExhibition ? 2.1 : (isGarden ? 2.2 : 1.7)), mount.z + mount.nz * 0.34);
           sBoard.rotation.y = mount.rotY;
           sBoard.scale.set(sW, sH, 0.28);
           group.add(sBoard);
@@ -1754,7 +3322,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       root.add(group);
     });
 
-    // Emit merged building aprons (2 meshes total for all 19 non-Q13 buildings, seasonally tinted!)
+    // Emit merged building aprons (2 meshes total for all non-Q13 buildings, seasonally tinted!)
     const mergedOfficeAprons = mergeSingleMatGeometries(officeApronGeos);
     if (mergedOfficeAprons) {
       const m = new THREE.Mesh(mergedOfficeAprons, apronOfficeMat);
@@ -1769,6 +3337,13 @@ window.BeiyanApp = window.BeiyanApp || {};
       m.receiveShadow = true;
       root.add(m);
     }
+
+    // ---------------------------------------------------------
+    // 1.5 Skybridges, Curved Glass Garage Canopies & Auxiliary Structures
+    // ---------------------------------------------------------
+    buildSkybridges(root, data, buildingBaseYById, getDem, inst, archMats, cameraOccluders);
+    buildGarageCanopies(root, data, getDem, inst, archMats);
+    buildAuxStructures(root, data, getDem, inst, archMats, cameraOccluders);
 
     // ---------------------------------------------------------
     // 2. Courtyard Plazas, Planters, Benches & Modern Sculpture
@@ -1890,7 +3465,9 @@ window.BeiyanApp = window.BeiyanApp || {};
     });
     const gateSignSpecs = {
       GATE_NORTH: ['华为北京研究所 · M区', 'HUAWEI BEIJING RESEARCH INSTITUTE · ZONE M'],
+      GATE_WEST: ['华为北京研究所 · 西门', 'WEST GATE · ZONE M'],
       GATE_K_SOUTH: ['华为北京会展中心 · K区', 'HUAWEI BEIJING EXHIBITION CENTER'],
+      GATE_K_NORTH: ['华为北京研究所 · K区北门', 'NORTH GATE · ZONE K'],
       GATE_J_NORTH: ['华为北京研究所 · J区', 'HUAWEI BEIJING RESEARCH INSTITUTE · ZONE J'],
     };
     (data.gates || []).forEach((g) => {
@@ -1908,9 +3485,10 @@ window.BeiyanApp = window.BeiyanApp || {};
         }
       });
 
-      // Overhead sleek canopy beam & subtle red accent stripe
+      // Overhead sleek canopy beam, subtle red accent stripe & warm night soffit downlight
       inst.addUnder('darkMetalBoxesShadow', gMat, 0, 4.65, 0, 0, 0, 0, g.width + 2.8, 0.65, 3.2);
       inst.addUnder('huaweiRedBoxes', gMat, 0, 4.98, 0, 0, 0, 0, g.width + 2.6, 0.14, 3.3);
+      inst.addUnder('stepLightBoxes', gMat, 0, 4.30, 0, 0, 0, 0, g.width - 1.2, 0.06, 0.22);
 
       if (gateSignSpecs[g.id]) {
         const tex = textures.createBuildingSignTexture(gateSignSpecs[g.id][0], gateSignSpecs[g.id][1], '#c7000b');
@@ -2023,8 +3601,10 @@ window.BeiyanApp = window.BeiyanApp || {};
     const unitCone12 = new THREE.ConeGeometry(1, 1, 12, 1, true);
     const unitSphere10 = new THREE.SphereGeometry(1, 10, 8);
 
-    // Columns (936 shafts + 936 bases -> 2 InstancedMeshes!)
-    inst.build(root, 'colShafts', new THREE.CylinderGeometry(0.96, 1.0, 1.0, 10), columnMat, true, true, 'colonnade-shafts');
+    // Columns (office shafts, warm timber garden shafts & bases -> 3 InstancedMeshes!)
+    const colShaftGeo = new THREE.CylinderGeometry(0.96, 1.0, 1.0, 10);
+    inst.build(root, 'colShafts', colShaftGeo, columnMat, true, true, 'colonnade-shafts');
+    inst.build(root, 'gardenColShafts', colShaftGeo, darkWoodMat, true, true, 'garden-colonnade-shafts');
     inst.build(root, 'colBases', new THREE.CylinderGeometry(1.24, 1.28, 1.0, 10), darkMetalMat, false, false, 'colonnade-bases');
 
     // Vertical facade pilasters
@@ -2133,6 +3713,11 @@ window.BeiyanApp = window.BeiyanApp || {};
         sharedDoorMats.granite.color.setHex(cfg.plazaTint);
         sharedDoorMats.hedge.color.setHex(cfg.hedge);
         hedgeMat.color.setHex(cfg.hedge);
+        const isWinter = season === 'winter';
+        metalRoofMat.color.setHex(isWinter ? 0xe4ecf4 : 0xc8cfd6);
+        chineseTileMat.color.setHex(isWinter ? 0xdde6f0 : 0xcfd4da);
+        whiteRoofMat.color.setHex(isWinter ? 0xf0f5fa : 0xe3e5e8);
+        solarPanelMat.color.setHex(isWinter ? 0xdbe6f2 : 0xffffff);
       }
       seasonHooks.forEach((h) => {
         h.flowerGroup.visible = !!cfg.showFlowers;

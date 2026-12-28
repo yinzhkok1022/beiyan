@@ -675,13 +675,16 @@ window.BeiyanApp = window.BeiyanApp || {};
     // Welcome stone threshold & dark anti-slip entry mat
     inst.addUnder('doorMats', doorMat, 0, 0.025, 0.95, 0, 0, 0, width + 0.8, 0.05, 1.8);
 
-    // Pair of sleek cylindrical potted welcome shrubs flanking the doorway
+    // Sleek cylindrical potted welcome shrubs tucked flush against facade, column-cleared
     if (opts.planters !== false) {
-      [-1, 1].forEach((side) => {
-        const px = side * (width * 0.5 + 0.75);
-        inst.addUnder('doorPotCyls', doorMat, px, 0.33, 0.55, 0, 0, 0, 1.0, 1.0, 1.0);
-        inst.addUnder('doorBushSpheres', doorMat, px, 0.82, 0.55, 0, 0, 0, 1.0, 1.15, 1.0);
-      });
+      const pots = Array.isArray(opts.planterPositions)
+        ? opts.planterPositions
+        : [-1, 1].map((side) => ({ lx: side * (width * 0.5 + 0.52), lz: 0.14 }));
+      for (let pi = 0; pi < pots.length; pi++) {
+        const pt = pots[pi];
+        inst.addUnder('doorPotCyls', doorMat, pt.lx, 0.28, pt.lz, 0, 0, 0, 1.0, 1.0, 1.0);
+        inst.addUnder('doorBushSpheres', doorMat, pt.lx, 0.68, pt.lz, 0, 0, 0, 1.0, 1.12, 1.0);
+      }
     }
   }
 
@@ -691,11 +694,127 @@ window.BeiyanApp = window.BeiyanApp || {};
     return [gx + lx * c + lz * s, gz - lx * s + lz * c];
   }
 
-  function registerDoorPlanters(collision, doorX, doorZ, rotY, width, hasPlanters) {
-    if (!collision || !collision.addCircleCollider || hasPlanters === false) return;
+  function distToSegmentXZ(px, pz, x1, z1, x2, z2) {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-9) return Math.hypot(px - x1, pz - z1);
+    let t = ((px - x1) * dx + (pz - z1) * dz) / lenSq;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+  }
+
+  function pointInPolygonXZ(x, z, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], zi = poly[i][1];
+      const xj = poly[j][0], zj = poly[j][1];
+      const intersect = ((zi > z) !== (zj > z)) &&
+        (x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function signedDistToCoreXZ(x, z, b) {
+    const cores = (b && b.corePolygons && b.corePolygons.length)
+      ? b.corePolygons
+      : (b && b.corePolygon ? [b.corePolygon] : []);
+    let best = Infinity;
+    for (let ci = 0; ci < cores.length; ci++) {
+      const poly = cores[ci];
+      if (!poly || poly.length < 3) continue;
+      let dPoly = Infinity;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const q = poly[(i + 1) % poly.length];
+        const d = distToSegmentXZ(x, z, a[0], a[1], q[0], q[1]);
+        if (d < dPoly) dPoly = d;
+      }
+      const sd = pointInPolygonXZ(x, z, poly) ? -dPoly : dPoly;
+      if (sd < best) best = sd;
+    }
+    return best;
+  }
+
+  /* Compute flanking door planter positions tucked flush against core wall with >= 1.32m column clearance */
+  function computeDoorPlanters(b, doorX, doorZ, rotY, width, opts) {
+    if (opts && opts.planters === false) return [];
+    const POT_R = 0.30;
+    const MIN_COL_GAP = 1.32;
+    const baseLz = (opts && typeof opts.potLz === 'number') ? opts.potLz : 0.14;
+    const maxNegU = (opts && typeof opts.maxNegU === 'number') ? opts.maxNegU : (width * 0.5 + 3.6);
+    const maxPosU = (opts && typeof opts.maxPosU === 'number') ? opts.maxPosU : (width * 0.5 + 3.6);
+    const cols = (b && b.columns) || [];
+    const colR = b ? (b.type === 'exhibition' ? 0.62 : (b.type === 'amenity' ? 0.56 : 0.50)) : 0.50;
+
+    function evalCandidate(lx) {
+      let lz = baseLz;
+      let wp = localToWorldXZ(doorX, doorZ, rotY, lx, lz);
+      if (b) {
+        const dCore0 = signedDistToCoreXZ(wp[0], wp[1], b);
+        if (dCore0 > 0.85) return null; // Avoid placing pots across open courtyard gaps
+        const targetCore = POT_R - 0.02; // 2cm flush touch -> zero dead-end air gap behind pot
+        const delta = Math.max(-0.26, Math.min(0.26, targetCore - dCore0));
+        lz = baseLz + delta;
+        wp = localToWorldXZ(doorX, doorZ, rotY, lx, lz);
+        const dCore1 = signedDistToCoreXZ(wp[0], wp[1], b);
+        if (dCore1 - POT_R > 0.02) return null;
+      }
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        if (Math.hypot(wp[0] - c[0], wp[1] - c[1]) - POT_R - colR < MIN_COL_GAP) {
+          return null;
+        }
+      }
+      return { lx, lz, r: POT_R, world: wp };
+    }
+
+    const candidates = [width * 0.5 + 0.52, width * 0.5 + 0.44];
+    for (let off = 0.72; off <= 3.401; off += 0.15) {
+      candidates.push(width * 0.5 + off);
+    }
+
+    const maxSym = Math.min(maxNegU, maxPosU, width * 0.5 + 3.4);
+    for (let i = 0; i < candidates.length; i++) {
+      const absX = candidates[i];
+      if (absX > maxSym) continue;
+      const neg = evalCandidate(-absX);
+      if (!neg) continue;
+      const pos = evalCandidate(absX);
+      if (pos) return [neg, pos];
+    }
+
+    const res = [];
     [-1, 1].forEach((side) => {
-      const p = localToWorldXZ(doorX, doorZ, rotY, side * (width * 0.5 + 0.75), 0.55);
-      collision.addCircleCollider(p[0], p[1], 0.44, 'pot');
+      const lim = Math.min(side < 0 ? maxNegU : maxPosU, width * 0.5 + 3.6);
+      for (let i = 0; i < candidates.length; i++) {
+        const absX = candidates[i];
+        if (absX > lim) continue;
+        const hit = evalCandidate(side * absX);
+        if (hit) {
+          res.push(hit);
+          return;
+        }
+      }
+    });
+    return res;
+  }
+
+  function registerDoorPlanters(collision, doorX, doorZ, rotY, width, hasPlanters, planterPositions) {
+    if (!collision || !collision.addCircleCollider || hasPlanters === false) return;
+    if (Array.isArray(planterPositions)) {
+      for (let i = 0; i < planterPositions.length; i++) {
+        const pt = planterPositions[i];
+        const wp = pt.world || localToWorldXZ(doorX, doorZ, rotY, pt.lx, pt.lz);
+        collision.addCircleCollider(wp[0], wp[1], pt.r || 0.30, 'pot');
+      }
+      return;
+    }
+    [-1, 1].forEach((side) => {
+      const p = localToWorldXZ(doorX, doorZ, rotY, side * (width * 0.5 + 0.52), 0.14);
+      collision.addCircleCollider(p[0], p[1], 0.30, 'pot');
     });
   }
 
@@ -822,7 +941,7 @@ window.BeiyanApp = window.BeiyanApp || {};
   }
 
   /* Build Q13 Real Flat 1F Main Entrance (NO stairs!) + Sunken B1 Waterside Door & B1->1F Exterior Stairs */
-  function buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedMats, signMats, collision, creekCascade) {
+  function buildQ13StairsAndTerrace(group, b, inst, unitBoxGeo, textures, sharedMats, signMats, collision, creekCascade) {
     const SINK_Y = -2.2;
     const SINK_H = 2.2;
     const metalMat = sharedMats.darkMetal;
@@ -852,19 +971,24 @@ window.BeiyanApp = window.BeiyanApp || {};
     }
 
     // 1. Glass safety railings along the 1F upper rim of the sunken B1 waterside basin (leaving stair & creek cascade openings clear!)
+    // NW corner chamfered (-66.5,-45.0) -> (-42.0,-78.0) so Q16 & campus ring roads R38/R89 have wide clearance!
     if (creekCascade && typeof creekCascade.openingMinX === 'number' && typeof creekCascade.openingMaxX === 'number') {
-      addGlassRailing(-66.5, -78.0, creekCascade.openingMinX - 0.35, -78.0, 0, 0);
-      addGlassRailing(creekCascade.openingMaxX + 0.35, -78.0, -8.5, -78.0, 0, 0);
+      const cascRailMinX = Math.max(creekCascade.openingMinX, -17.30);
+      const cascRailMaxX = Math.min(creekCascade.openingMaxX, -11.65);
+      addGlassRailing(-42.0, -78.0, cascRailMinX, -78.0, 0, 0);
+      addGlassRailing(cascRailMaxX, -78.0, -8.5, -78.0, 0, 0);
     } else {
-      addGlassRailing(-66.5, -78.0, -8.5, -78.0, 0, 0);
+      addGlassRailing(-42.0, -78.0, -8.5, -78.0, 0, 0);
     }
-    addGlassRailing(5.5, -78.0, 12.6, -78.0, 0, 0);
-    addGlassRailing(-66.5, -78.0, -66.5, -21.5, 0, 0);
+    addGlassRailing(5.5, -78.0, 13.45, -78.0, 0, 0);
+    addGlassRailing(-66.5, -45.0, -42.0, -78.0, 0, 0);
+    addGlassRailing(-66.5, -45.0, -66.5, -21.5, 0, 0);
     addGlassRailing(-66.5, -21.5, 2.2, -21.5, 0, 0);
 
     // 2. South-East B1->1F Grand Staircase: exit Q13 B1 door (y=-2.2m), climb south (z=-36.5 -> -21.5) up to flat 1F (y=0)
+    // Widened flush into Q13's sloped west core wall (12.454@z=-36.5 -> 12.130@z=-21.5) so zero narrow slot exists!
     const sSteps = 14;
-    const seMinX = 2.2, seMaxX = 11.4, seZLow = -36.5, seZHigh = -21.5;
+    const seMinX = 2.2, seMaxX = 12.5, seZLow = -36.5, seZHigh = -21.5;
     const seW = seMaxX - seMinX;
     const seRun = (seZHigh - seZLow) / sSteps;
     const seRise = SINK_H / sSteps;
@@ -873,11 +997,11 @@ window.BeiyanApp = window.BeiyanApp || {};
       const sz = seZLow + seRun * (i + 0.5);
       inst.add('graniteBoxesShadow', (seMinX + seMaxX) * 0.5, SINK_Y + sh * 0.5, sz, 0, 0, 0, seW, sh, seRun + 0.04);
       if (i % 2 === 1) {
-        inst.add('stepLightBoxes', (seMinX + seMaxX) * 0.5, SINK_Y + sh - 0.04, sz - seRun * 0.5 - 0.02, 0, 0, 0, seW - 0.4, 0.04, 0.05);
+        inst.add('stepLightBoxes', 7.0, SINK_Y + sh - 0.04, sz - seRun * 0.5 - 0.02, 0, 0, 0, 9.2, 0.04, 0.05);
       }
     }
     addGlassRailing(seMinX + 0.1, seZLow, seMinX + 0.1, seZHigh, SINK_Y, 0);
-    addGlassRailing(seMaxX - 0.15, seZLow, seMaxX - 0.15, seZHigh, SINK_Y, 0);
+    addGlassRailing(12.28, seZLow, 12.02, seZHigh, SINK_Y, 0);
 
     // 3. North 1F->B1 Grand Waterside Steps (descend south from 1F North Plaza z=-78.0 at y=0 down to B1 basin z=-65.0 at y=-2.2m)
     const nSteps = 14;
@@ -898,6 +1022,7 @@ window.BeiyanApp = window.BeiyanApp || {};
     addGlassRailing(-1.5, neZHigh, -1.5, neZLow, 0, SINK_Y);
 
     // 4. Q13 1F MAIN ENTRANCE DOOR (FLAT AT y = 0 ON GROUND LEVEL — ZERO STAIRS! Facing R13 drop-off loop!)
+    const q13MainPots = computeDoorPlanters(b, 55.5, -20.55, 0, 8.6, { potLz: 0.26, maxNegU: 20, maxPosU: 20 });
     collectDoorAssembly(inst, group, unitBoxGeo, [55.5, 0.08, -20.55], 0, {
       width: 8.6,
       height: 3.55,
@@ -905,8 +1030,9 @@ window.BeiyanApp = window.BeiyanApp || {};
       subLabel: '一楼主入口 · MAIN ENTRANCE',
       isAmenity: true,
       planters: true,
+      planterPositions: q13MainPots,
     }, textures, sharedMats, signMats);
-    registerDoorPlanters(collision, 55.5, -20.55, 0, 8.6, true);
+    registerDoorPlanters(collision, 55.5, -20.55, 0, 8.6, true, q13MainPots);
 
     // Grand cantilevered architectural glass canopy over Q13 1F Main Entrance
     inst.add('darkMetalBoxesShadow', 55.5, 4.45, -17.6, 0, 0, 0, 13.8, 0.24, 5.6);
@@ -1061,6 +1187,7 @@ window.BeiyanApp = window.BeiyanApp || {};
     })();
 
     // 5. Q13 WEST WATERSIDE B1 ENTRANCE DOOR (seated in sunken B1 level y = -2.2m, facing Central Pond & Ducks!)
+    const q13B1Pots = computeDoorPlanters(b, 12.6, -51.4, -Math.PI / 2 - 0.02, 6.4, { potLz: 0.14, maxNegU: 15, maxPosU: 15 });
     collectDoorAssembly(inst, group, unitBoxGeo, [12.6, SINK_Y + 0.04, -51.4], -Math.PI / 2 - 0.02, {
       width: 6.4,
       height: 3.35,
@@ -1068,8 +1195,9 @@ window.BeiyanApp = window.BeiyanApp || {};
       subLabel: '负一层水池出口 · B1 WATERSIDE',
       isAmenity: true,
       planters: true,
+      planterPositions: q13B1Pots,
     }, textures, sharedMats, signMats);
-    registerDoorPlanters(collision, 12.6, -51.4, -Math.PI / 2 - 0.02, 6.4, true);
+    registerDoorPlanters(collision, 12.6, -51.4, -Math.PI / 2 - 0.02, 6.4, true, q13B1Pots);
 
     // Directional wayfinding sign right outside B1 door pointing south up the B1->1F staircase toward Q13 1F Main Door!
     const wayTex = textures.createBuildingSignTexture('↗ 上行至 1F 正门', '沿楼梯上至一楼平地直达 Q13 正门', '#c7000b');
@@ -1141,14 +1269,16 @@ window.BeiyanApp = window.BeiyanApp || {};
     inst.add('graniteBoxesShadow', ntStairCX, -0.02, -99.15, 0, 0, 0, 14.2, 0.12, 8.7);
 
     // Q13 North Terrace Entrance Door (seated on +2.2m terrace facing Q14, cleanly under 4.8m overhang soffit!)
+    const q13NtPots = computeDoorPlanters(b, 57.1, -64.46, Math.PI + 0.022, 6.0, { potLz: 0.14, maxNegU: 8.0, maxPosU: 8.0 });
     collectDoorAssembly(inst, group, unitBoxGeo, [57.1, NT_Y + 0.02, -64.46], Math.PI + 0.022, {
       width: 6.0,
       height: 2.42,
       label: null,
       isAmenity: true,
       planters: true,
+      planterPositions: q13NtPots,
     }, textures, sharedMats, signMats);
-    registerDoorPlanters(collision, 57.1, -64.46, Math.PI + 0.022, 6.0, true);
+    registerDoorPlanters(collision, 57.1, -64.46, Math.PI + 0.022, 6.0, true, q13NtPots);
 
     // Crisp illuminated fascia signboard mounted on Q13 north bay overhang facing Q14 & courtyard
     const ntSignTex = textures.createBuildingSignTexture('Q13 · 北露台出口', '北侧观景露台 · 下行直通 Q14', '#c7000b');
@@ -1168,8 +1298,8 @@ window.BeiyanApp = window.BeiyanApp || {};
     ntSignBoard.scale.set(5.4, 1.05, 0.16);
     group.add(ntSignBoard);
 
-    // Teak seating benches on the east & west sides of the +2.2m terrace overlooking Q14 courtyard
-    [49.4, 64.8].forEach((bx, bi) => {
+    // Teak seating benches on the east & west sides of the +2.2m terrace overlooking Q14 courtyard (1.50m clear from side rails)
+    [49.85, 64.35].forEach((bx, bi) => {
       const rotY = bi === 0 ? Math.PI / 2 : -Math.PI / 2;
       const bMat = makeTransformMatrix(bx, NT_Y, -74.0, rotY);
       inst.addUnder('benchWoodBoxes', bMat, 0, 0.46, 0, 0, 0, 0, 2.4, 0.14, 0.62);
@@ -1188,17 +1318,18 @@ window.BeiyanApp = window.BeiyanApp || {};
 
     // -------------------------------------------------------
     // A. Q27 1F CAFÉ on edge 3 (east-northeast right beside main entrance!)
+    // Shallow recessed storefront flush to Q27 core wall -> >= 2.0m clear of end columns & >= 2.8m clear of outdoor tables
     // -------------------------------------------------------
     const cafeAnchor = getEdgeDoorAnchor(b.corePolygon, 3, 0.5);
-    const cafeX = cafeAnchor.x + cafeAnchor.nx * 0.22;
-    const cafeZ = cafeAnchor.z + cafeAnchor.nz * 0.22;
+    const cafeX = cafeAnchor.x + cafeAnchor.nx * 0.04;
+    const cafeZ = cafeAnchor.z + cafeAnchor.nz * 0.04;
     const cafeG = new THREE.Group();
     cafeG.name = 'q27-1f-cafe';
     cafeG.position.set(cafeX, 0.14, cafeZ);
     cafeG.rotation.y = cafeAnchor.rotY;
     const cafeWorldMat = makeTransformMatrix(cafeX, bBaseY + 0.14, cafeZ, cafeAnchor.rotY);
 
-    const cafeW = Math.min(13.2, Math.max(9.5, cafeAnchor.len - 2.0));
+    const cafeW = Math.min(11.4, Math.max(9.0, cafeAnchor.len - 4.2));
     const cafeH = 4.25;
 
     // Warm glowing interior cafe backdrop
@@ -1211,27 +1342,27 @@ window.BeiyanApp = window.BeiyanApp || {};
     });
     if (sharedMats.lobbyGlowList) sharedMats.lobbyGlowList.push(cafeWallMat);
     const cafeBack = new THREE.Mesh(unitBoxGeo, cafeWallMat);
-    cafeBack.position.set(0, cafeH * 0.5, 0.08);
-    cafeBack.scale.set(cafeW - 0.3, cafeH - 0.25, 0.12);
+    cafeBack.position.set(0, cafeH * 0.5, 0.06);
+    cafeBack.scale.set(cafeW - 0.3, cafeH - 0.25, 0.08);
     cafeG.add(cafeBack);
 
     // Interior warm floor, ceiling soffit, oak counter, marble top & espresso machine
-    inst.addUnder('benchWoodBoxes', cafeWorldMat, 0, 0.07, 0.65, 0, 0, 0, cafeW, 0.14, 1.25);
-    inst.addUnder('darkWoodBoxes', cafeWorldMat, 0, cafeH, 0.68, 0, 0, 0, cafeW + 0.3, 0.22, 1.45);
-    inst.addUnder('benchWoodBoxes', cafeWorldMat, -0.4, 0.6, 0.58, 0, 0, 0, cafeW * 0.56, 1.05, 0.58);
-    inst.addUnder('stoneBoxesNoShadow', cafeWorldMat, -0.4, 1.15, 0.58, 0, 0, 0, cafeW * 0.58, 0.08, 0.66);
-    inst.addUnder('chromeBoxes', cafeWorldMat, -1.3, 1.44, 0.58, 0, 0, 0, 0.95, 0.52, 0.42);
+    inst.addUnder('benchWoodBoxes', cafeWorldMat, 0, 0.07, 0.36, 0, 0, 0, cafeW, 0.14, 0.68);
+    inst.addUnder('darkWoodBoxes', cafeWorldMat, 0, cafeH, 0.38, 0, 0, 0, cafeW + 0.3, 0.22, 0.80);
+    inst.addUnder('benchWoodBoxes', cafeWorldMat, -0.4, 0.6, 0.34, 0, 0, 0, cafeW * 0.56, 1.05, 0.38);
+    inst.addUnder('stoneBoxesNoShadow', cafeWorldMat, -0.4, 1.15, 0.34, 0, 0, 0, cafeW * 0.58, 0.08, 0.44);
+    inst.addUnder('chromeBoxes', cafeWorldMat, -1.3, 1.44, 0.34, 0, 0, 0, 0.95, 0.52, 0.30);
 
     [-cafeW * 0.28, 0, cafeW * 0.28].forEach((lx) => {
-      inst.addUnder('darkMetalCyls', cafeWorldMat, lx, cafeH - 0.6, 0.66, 0, 0, 0, 0.015, 1.05, 0.015);
-      inst.addUnder('darkWoodCones', cafeWorldMat, lx, cafeH - 1.2, 0.66, 0, 0, 0, 0.24, 0.28, 0.24);
-      inst.addUnder('warmBulbSpheres', cafeWorldMat, lx, cafeH - 1.32, 0.66, 0, 0, 0, 0.11, 0.11, 0.11);
+      inst.addUnder('darkMetalCyls', cafeWorldMat, lx, cafeH - 0.6, 0.38, 0, 0, 0, 0.015, 1.05, 0.015);
+      inst.addUnder('darkWoodCones', cafeWorldMat, lx, cafeH - 1.2, 0.38, 0, 0, 0, 0.24, 0.28, 0.24);
+      inst.addUnder('warmBulbSpheres', cafeWorldMat, lx, cafeH - 1.32, 0.38, 0, 0, 0, 0.11, 0.11, 0.11);
     });
 
     // Clear panoramic glass storefront + dark timber portal frame
-    inst.addUnder('railGlassBoxes', cafeWorldMat, 0, cafeH * 0.5, 1.22, 0, 0, 0, cafeW - 0.2, cafeH - 0.2, 0.05);
+    inst.addUnder('railGlassBoxes', cafeWorldMat, 0, cafeH * 0.5, 0.68, 0, 0, 0, cafeW - 0.2, cafeH - 0.2, 0.05);
     [-cafeW * 0.5, -cafeW * 0.18, cafeW * 0.18, cafeW * 0.5].forEach((mx) => {
-      inst.addUnder('darkWoodBoxes', cafeWorldMat, mx, cafeH * 0.5, 1.22, 0, 0, 0, 0.14, cafeH, 0.18);
+      inst.addUnder('darkWoodBoxes', cafeWorldMat, mx, cafeH * 0.5, 0.68, 0, 0, 0, 0.14, cafeH, 0.12);
     });
 
     // Warm Cafe Fascia Signboard
@@ -1247,13 +1378,13 @@ window.BeiyanApp = window.BeiyanApp || {};
     const cafeSign = new THREE.Mesh(unitBoxGeo, [
       darkWoodMat, darkWoodMat, darkWoodMat, darkWoodMat, cafeSignMat, darkWoodMat,
     ]);
-    cafeSign.position.set(0, cafeH + 0.58, 1.98);
+    cafeSign.position.set(0, cafeH + 0.58, 2.12);
     cafeSign.scale.set(5.8, 1.1, 0.18);
     cafeG.add(cafeSign);
 
     // Outdoor Cafe Patio Seating: 3 round marble café tables + chairs + cream parasols
     [-3.6, 0, 3.6].forEach((tx) => {
-      const tz = 4.05;
+      const tz = 4.23;
       inst.addUnder('marbleCyls', cafeWorldMat, tx, 0.76, tz, 0, 0, 0, 0.55, 0.06, 0.55);
       inst.addUnder('darkMetalCyls', cafeWorldMat, tx, 0.38, tz, 0, 0, 0, 0.10, 0.74, 0.10);
 
@@ -1272,25 +1403,26 @@ window.BeiyanApp = window.BeiyanApp || {};
     });
 
     if (collision && collision.addOrientedBox) {
-      const cb = localToWorldXZ(cafeX, cafeZ, cafeAnchor.rotY, 0, 0.66);
-      collision.addOrientedBox(cb[0], cb[1], cafeW * 0.5, 0.68, cafeAnchor.rotY, 'storefront', 'Q27_CAFE_BAY');
+      const cb = localToWorldXZ(cafeX, cafeZ, cafeAnchor.rotY, 0, 0.35);
+      collision.addOrientedBox(cb[0], cb[1], cafeW * 0.5, 0.41, cafeAnchor.rotY, 'storefront', 'Q27_CAFE_BAY');
     }
 
     group.add(cafeG);
 
     // -------------------------------------------------------
     // B. Q27 1F LIBRARY on edge 8 (due south facing central campus & Q19/park!)
+    // Shallow recessed storefront flush to Q27 core wall -> >= 2.0m clear of end columns
     // -------------------------------------------------------
     const libAnchor = getEdgeDoorAnchor(b.corePolygon, 8, 0.5);
-    const libX = libAnchor.x + libAnchor.nx * 0.22;
-    const libZ = libAnchor.z + libAnchor.nz * 0.22;
+    const libX = libAnchor.x + libAnchor.nx * 0.04;
+    const libZ = libAnchor.z + libAnchor.nz * 0.04;
     const libG = new THREE.Group();
     libG.name = 'q27-1f-library';
     libG.position.set(libX, 0.14, libZ);
     libG.rotation.y = libAnchor.rotY;
     const libWorldMat = makeTransformMatrix(libX, bBaseY + 0.14, libZ, libAnchor.rotY);
 
-    const libW = Math.min(13.2, Math.max(9.5, libAnchor.len - 1.6));
+    const libW = Math.min(11.2, Math.max(9.0, libAnchor.len - 4.2));
     const libH = 4.35;
 
     // Towering oak bookshelf wall + 2 protruding perpendicular bookcases (batched in 1 InstancedMesh inside libG)
@@ -1305,30 +1437,30 @@ window.BeiyanApp = window.BeiyanApp || {};
     const shelfIm = new THREE.InstancedMesh(unitBoxGeo, shelfMat, 3);
     shelfIm.frustumCulled = false;
     const sd = new THREE.Object3D();
-    sd.position.set(0, libH * 0.5, 0.14); sd.scale.set(libW - 0.3, libH - 0.3, 0.24); sd.updateMatrix();
+    sd.position.set(0, libH * 0.5, 0.10); sd.scale.set(libW - 0.3, libH - 0.3, 0.16); sd.updateMatrix();
     shelfIm.setMatrixAt(0, sd.matrix);
-    sd.position.set(-libW * 0.36, libH * 0.5, 0.62); sd.scale.set(0.38, libH - 0.45, 0.95); sd.updateMatrix();
+    sd.position.set(-libW * 0.36, libH * 0.5, 0.38); sd.scale.set(0.32, libH - 0.45, 0.56); sd.updateMatrix();
     shelfIm.setMatrixAt(1, sd.matrix);
-    sd.position.set(libW * 0.36, libH * 0.5, 0.62); sd.scale.set(0.38, libH - 0.45, 0.95); sd.updateMatrix();
+    sd.position.set(libW * 0.36, libH * 0.5, 0.38); sd.scale.set(0.32, libH - 0.45, 0.56); sd.updateMatrix();
     shelfIm.setMatrixAt(2, sd.matrix);
     shelfIm.instanceMatrix.needsUpdate = true;
     libG.add(shelfIm);
 
     // Warm oak reading table + 3 glowing librarian desk lamps + floor/ceiling/glazing
-    inst.addUnder('benchWoodBoxes', libWorldMat, 0, 0.78, 0.76, 0, 0, 0, libW * 0.48, 0.08, 0.72);
+    inst.addUnder('benchWoodBoxes', libWorldMat, 0, 0.78, 0.44, 0, 0, 0, libW * 0.48, 0.08, 0.44);
     [-libW * 0.18, libW * 0.18].forEach((lx) => {
-      inst.addUnder('darkMetalBoxesNoShadow', libWorldMat, lx, 0.38, 0.76, 0, 0, 0, 0.08, 0.76, 0.65);
+      inst.addUnder('darkMetalBoxesNoShadow', libWorldMat, lx, 0.38, 0.44, 0, 0, 0, 0.08, 0.76, 0.40);
     });
     [-1.4, 0, 1.4].forEach((lx) => {
-      inst.addUnder('darkMetalCyls', libWorldMat, lx, 0.98, 0.76, 0, 0, 0, 0.04, 0.36, 0.04);
-      inst.addUnder('warmBulbSpheres', libWorldMat, lx, 1.18, 0.76, 0, 0, 0, 0.11, 0.11, 0.11);
+      inst.addUnder('darkMetalCyls', libWorldMat, lx, 0.98, 0.44, 0, 0, 0, 0.04, 0.36, 0.04);
+      inst.addUnder('warmBulbSpheres', libWorldMat, lx, 1.18, 0.44, 0, 0, 0, 0.11, 0.11, 0.11);
     });
 
-    inst.addUnder('benchWoodBoxes', libWorldMat, 0, 0.07, 0.65, 0, 0, 0, libW, 0.14, 1.25);
-    inst.addUnder('darkWoodBoxes', libWorldMat, 0, libH, 0.68, 0, 0, 0, libW + 0.3, 0.22, 1.45);
-    inst.addUnder('railGlassBoxes', libWorldMat, 0, libH * 0.5, 1.22, 0, 0, 0, libW - 0.2, libH - 0.2, 0.05);
+    inst.addUnder('benchWoodBoxes', libWorldMat, 0, 0.07, 0.36, 0, 0, 0, libW, 0.14, 0.68);
+    inst.addUnder('darkWoodBoxes', libWorldMat, 0, libH, 0.38, 0, 0, 0, libW + 0.3, 0.22, 0.80);
+    inst.addUnder('railGlassBoxes', libWorldMat, 0, libH * 0.5, 0.68, 0, 0, 0, libW - 0.2, libH - 0.2, 0.05);
     [-libW * 0.5, -libW * 0.22, libW * 0.22, libW * 0.5].forEach((mx) => {
-      inst.addUnder('darkMetalBoxesNoShadow', libWorldMat, mx, libH * 0.5, 1.22, 0, 0, 0, 0.14, libH, 0.18);
+      inst.addUnder('darkMetalBoxesNoShadow', libWorldMat, mx, libH * 0.5, 0.68, 0, 0, 0, 0.14, libH, 0.12);
     });
 
     // Library Fascia Signboard
@@ -1344,13 +1476,13 @@ window.BeiyanApp = window.BeiyanApp || {};
     const libSign = new THREE.Mesh(unitBoxGeo, [
       metalMat, metalMat, metalMat, metalMat, libSignMat, metalMat,
     ]);
-    libSign.position.set(0, libH + 0.52, 1.98);
+    libSign.position.set(0, libH + 0.52, 2.12);
     libSign.scale.set(6.2, 1.1, 0.18);
     libG.add(libSign);
 
     if (collision && collision.addOrientedBox) {
-      const lb = localToWorldXZ(libX, libZ, libAnchor.rotY, 0, 0.66);
-      collision.addOrientedBox(lb[0], lb[1], libW * 0.5, 0.68, libAnchor.rotY, 'storefront', 'Q27_LIB_BAY');
+      const lb = localToWorldXZ(libX, libZ, libAnchor.rotY, 0, 0.35);
+      collision.addOrientedBox(lb[0], lb[1], libW * 0.5, 0.41, libAnchor.rotY, 'storefront', 'Q27_LIB_BAY');
     }
 
     // Visible granite stairs descending from Q27 1F Library terrace to south campus lawn
@@ -3186,7 +3318,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       // G. Crisp building nameplate sign facing plaza / road + Real directional glass entrance doors!
       const entSpecs = REAL_ENTRANCES[b.id];
       if (b.id === 'Q13') {
-        buildQ13StairsAndTerrace(group, inst, unitBoxGeo, textures, sharedDoorMats, signMats, collision, data.creek && data.creek.cascade);
+        buildQ13StairsAndTerrace(group, b, inst, unitBoxGeo, textures, sharedDoorMats, signMats, collision, data.creek && data.creek.cascade);
         const mount = findSignMount(b.polygon, focusX, focusZ);
         if (mount) {
           const stex = textures.createBuildingSignTexture('Q13', '综合楼 · B1滨水 / 1F正门', '#c7000b');
@@ -3218,6 +3350,13 @@ window.BeiyanApp = window.BeiyanApp || {};
           const doorH = isExhibition && es.main ? 4.2 : 3.4;
           const doorX = coreAnchor.x + coreAnchor.nx * 0.16;
           const doorZ = coreAnchor.z + coreAnchor.nz * 0.16;
+          const doorPots = es.main
+            ? computeDoorPlanters(b, doorX, doorZ, coreAnchor.rotY, doorW, {
+                potLz: 0.14,
+                maxNegU: coreAnchor.len * (typeof es.t === 'number' ? es.t : 0.5) - 0.55,
+                maxPosU: coreAnchor.len * (1 - (typeof es.t === 'number' ? es.t : 0.5)) - 0.55,
+              })
+            : [];
           collectDoorAssembly(inst, root, unitBoxGeo, [doorX, bBaseY + 0.14, doorZ], coreAnchor.rotY, {
             width: doorW,
             height: doorH,
@@ -3225,8 +3364,9 @@ window.BeiyanApp = window.BeiyanApp || {};
             subLabel: es.main ? (b.name + ' · MAIN ENTRANCE') : '庭院入口 · COURTYARD',
             isAmenity: isAmenity,
             planters: es.main,
+            planterPositions: doorPots,
           }, textures, sharedDoorMats, signMats);
-          registerDoorPlanters(collision, doorX, doorZ, coreAnchor.rotY, doorW, es.main);
+          registerDoorPlanters(collision, doorX, doorZ, coreAnchor.rotY, doorW, es.main, doorPots);
 
           // Cantilevered architectural glass canopy over main entrance aligned to real road direction!
           if (es.main) {
@@ -3294,9 +3434,9 @@ window.BeiyanApp = window.BeiyanApp || {};
       // H. Q13 sunken B1 lakeside wooden boardwalk (y = -2.2m, sits cleanly between north & south stairs!)
       if (b.id === 'Q13') {
         const SINK_Y = -2.2;
-        const deckLen = 28.0;
-        const deckCenterZ = -50.5;
-        const deckGeo = new THREE.BoxGeometry(10.2, 0.14, deckLen);
+        const deckLen = 26.9;
+        const deckCenterZ = -49.95;
+        const deckGeo = new THREE.BoxGeometry(9.4, 0.14, deckLen);
         const deckMat = new THREE.MeshStandardMaterial({
           map: textures.wood,
           color: 0xd0bca6,
@@ -3304,19 +3444,19 @@ window.BeiyanApp = window.BeiyanApp || {};
           metalness: 0.04,
         });
         const deck = new THREE.Mesh(deckGeo, deckMat);
-        deck.position.set(-4.2, SINK_Y + 0.07, deckCenterZ);
+        deck.position.set(-3.8, SINK_Y + 0.07, deckCenterZ);
         deck.receiveShadow = true;
         deck.castShadow = true;
         group.add(deck);
 
-        inst.add('stoneBoxesNoShadow', -4.2, SINK_Y + 0.07, -64.55, 0, 0, 0, 10.4, 0.14, 0.35);
-        inst.add('stoneBoxesNoShadow', -4.2, SINK_Y + 0.07, -36.45, 0, 0, 0, 10.4, 0.14, 0.35);
+        inst.add('stoneBoxesNoShadow', -3.8, SINK_Y + 0.07, -63.45, 0, 0, 0, 9.6, 0.14, 0.35);
+        inst.add('stoneBoxesNoShadow', -3.8, SINK_Y + 0.07, -36.45, 0, 0, 0, 9.6, 0.14, 0.35);
 
-        // Waterside slim steel balustrade posts & top rail
-        for (let z = -63.5; z <= -37.5; z += 3.7) {
-          inst.add('darkMetalCyls', -9.05, SINK_Y + 0.58, z, 0, 0, 0, 0.05, 1.0, 0.05);
+        // Waterside slim steel balustrade posts & top rail (aligned 1:1 with SINK_RAIL_11: x=-8.35, z=-63.3..-37.1)
+        for (let z = -63.2; z <= -37.15; z += 3.25) {
+          inst.add('darkMetalCyls', -8.35, SINK_Y + 0.58, z, 0, 0, 0, 0.05, 1.0, 0.05);
         }
-        inst.add('darkMetalBoxesNoShadow', -9.05, SINK_Y + 1.08, deckCenterZ, 0, 0, 0, 0.09, 0.07, 26.2);
+        inst.add('darkMetalBoxesNoShadow', -8.35, SINK_Y + 1.08, -50.2, 0, 0, 0, 0.09, 0.07, 26.2);
       }
 
       root.add(group);
@@ -3626,8 +3766,8 @@ window.BeiyanApp = window.BeiyanApp || {};
     inst.build(root, 'chromeCyls', unitCyl8, sharedDoorMats.chrome, false, false, 'chrome-cyls');
     inst.build(root, 'chromeBoxes', unitBoxGeo, sharedDoorMats.chrome, false, false, 'chrome-boxes');
     inst.build(root, 'doorMats', unitBoxGeo, sharedDoorMats.doorMat, false, true, 'door-mats');
-    inst.build(root, 'doorPotCyls', new THREE.CylinderGeometry(0.36, 0.3, 0.65, 14), stoneTrimMat, true, true, 'door-pots');
-    inst.build(root, 'doorBushSpheres', new THREE.SphereGeometry(0.42, 12, 10), sharedDoorMats.hedge, true, false, 'door-bushes');
+    inst.build(root, 'doorPotCyls', new THREE.CylinderGeometry(0.27, 0.22, 0.56, 14), stoneTrimMat, true, true, 'door-pots');
+    inst.build(root, 'doorBushSpheres', new THREE.SphereGeometry(0.31, 12, 10), sharedDoorMats.hedge, true, false, 'door-bushes');
 
     // Rooftop mechanical units & skylights
     inst.build(root, 'roofEquipBoxes', unitBoxGeo, roofEquipMat, true, true, 'roof-equip');

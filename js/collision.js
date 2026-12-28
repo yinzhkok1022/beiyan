@@ -969,7 +969,7 @@ window.BeiyanApp = window.BeiyanApp || {};
     });
 
     // Boardwalk zone inside sunken B1 waterside basin (west of Q13, east of pond)
-    const boardwalkZone = { minX: -9.5, maxX: 1.5, minZ: -64.5, maxZ: -36.5 };
+    const boardwalkZone = { minX: -8.6, maxX: 1.0, minZ: -63.4, maxZ: -36.5 };
 
     // Real Huawei Q13 elevation topology:
     // - Whole campus & Q13 1F Main Entrance (south side) are flat at y = 0 (NO stairs at Q13 main door!)
@@ -977,10 +977,23 @@ window.BeiyanApp = window.BeiyanApp || {};
     // - Grand exterior staircases connect B1 (-2.2m) up to 1F campus ground (0m)!
     // - Q13 north bay facing Q14 features an elevated terrace (+2.2m) with a downward grand staircase to Q14 level (0m)!
     const SINK_DEPTH = 2.2;
-    const SINK = { minX: -66.5, maxX: 12.8, minZ: -78.0, maxZ: -21.5, y: -SINK_DEPTH };
+    const SINK = { minX: -66.5, maxX: 12.8, minZ: -78.0, maxZ: -21.5, nwWestZ: -45.0, nwNorthX: -42.0, y: -SINK_DEPTH };
+    const sinkChamferDx = SINK.nwNorthX - SINK.minX;
+    const sinkChamferDz = SINK.minZ - SINK.nwWestZ;
+    const sinkChamferLen = Math.hypot(sinkChamferDx, sinkChamferDz);
+    const sinkChamferInNx = -sinkChamferDz / sinkChamferLen;
+    const sinkChamferInNz = sinkChamferDx / sinkChamferLen;
+    function sinkChamferSignedIn(x, z) {
+      return (x - SINK.minX) * sinkChamferInNx + (z - SINK.nwWestZ) * sinkChamferInNz;
+    }
+    function isInsideSink(x, z) {
+      return x >= SINK.minX && x <= SINK.maxX
+        && z >= SINK.minZ && z <= SINK.maxZ
+        && sinkChamferSignedIn(x, z) >= 0;
+    }
     const sinkStairs = {
       // Main B1->1F staircase: exit Q13 B1 door, walk south up stairs (-2.2m -> 0m), then walk flat east to Q13 1F main door!
-      southExit: { minX: 2.2, maxX: 11.4, zLow: -36.5, zHigh: -21.5 },
+      southExit: { minX: 2.2, maxX: 12.5, zLow: -36.5, zHigh: -21.5 },
       // North entry grand steps: walk down from 1F north plaza (0m -> -2.2m) to waterside & ducks!
       northEntry: { minX: -8.5, maxX: 5.5, zHigh: -78.0, zLow: -65.0 },
     };
@@ -1023,7 +1036,7 @@ window.BeiyanApp = window.BeiyanApp || {};
         return -SINK_DEPTH * Math.max(0, Math.min(1, t));
       }
       // 3. Inside sunken B1 waterside basin (wooden boardwalk deck top sits +0.14m above basin floor!)
-      if (x >= SINK.minX && x <= SINK.maxX && z >= SINK.minZ && z <= SINK.maxZ) {
+      if (isInsideSink(x, z)) {
         if (x >= boardwalkZone.minX && x <= boardwalkZone.maxX && z >= boardwalkZone.minZ && z <= boardwalkZone.maxZ) {
           return SINK.y + 0.14;
         }
@@ -1041,13 +1054,14 @@ window.BeiyanApp = window.BeiyanApp || {};
       // 5. Real 30m Terrarium DEM terrain mesh elevation + road / stone plaza / footpath surface lift
       const terrainY = getTerrainHeight(x, z);
       let h = terrainY;
-      // Flat sunken-rim stone plaza (matches shrunk rimPlazaOuter in environment.js, top at y = 0.06)
-      // North rim shrunk to narrow collar z=[-81.0..-78.0] excluding the creek cascade opening x=[-18.2..-11.2]
+      // Flat sunken-rim stone plaza (matches chamfered rimPlazaCShape in environment.js, top at y = 0.06)
       const casc = data.creek && data.creek.cascade;
-      const inCascadeOpening = !!(casc && x >= casc.openingMinX && x <= casc.openingMaxX);
-      if (((x >= -68.5 && x <= 14.0 && z >= -81.0 && z <= -78.0) && !inCascadeOpening)
-        || (x >= -68.5 && x <= -66.0 && z >= -81.0 && z <= -15.6)
-        || (x >= -68.5 && x <= 76.5 && z >= -21.5 && z <= -4.1)) {
+      const inCascadeOpening = !!(casc && x >= -17.30 && x <= -11.65);
+      const chamfD = sinkChamferSignedIn(x, z);
+      if ((((x >= -43.0 && x <= 14.0 && z >= -81.0 && z <= -78.0) && !inCascadeOpening)
+        || (x >= -68.5 && x <= -42.0 && z >= -80.2 && z <= -45.0 && chamfD >= -2.05 && chamfD <= 0.05)
+        || (x >= -68.5 && x <= -66.0 && z >= -45.7 && z <= -15.6)
+        || (x >= -68.5 && x <= 76.5 && z >= -21.5 && z <= -4.1))) {
         if (h < 0.06) h = 0.06;
       }
       // Q13 north stair foot granite approach pad (+0.04m, seamlessly connecting to Q13/Q14 courtyard)
@@ -1181,31 +1195,44 @@ window.BeiyanApp = window.BeiyanApp || {};
     }
 
     // Thin safety glass railing / retaining-wall barriers along sunken perimeter drop-offs
-    // Leaving northEntry stairs (x=-8.5..5.5), southExit stairs (x=2.2..11.4), and creek cascade outlet (x=-18.2..-11.2) open!
-    const cascOpenMinX = (data.creek && data.creek.cascade && typeof data.creek.cascade.openingMinX === 'number')
-      ? data.creek.cascade.openingMinX : -18.2;
-    const cascOpenMaxX = (data.creek && data.creek.cascade && typeof data.creek.cascade.openingMaxX === 'number')
-      ? data.creek.cascade.openingMaxX : -11.2;
+    // Leaving northEntry stairs (x=-8.5..5.5), southExit stairs (x=2.2..12.5), and creek cascade outlet (x=-17.15..-11.80) open!
+    const cascRailWestEnd = -17.15;
+    const cascRailEastStart = -11.80;
+    const chamfTx = sinkChamferDx / sinkChamferLen;
+    const chamfTz = sinkChamferDz / sinkChamferLen;
+    const chamfExt = 0.25;
+    const chamfHalfT = 0.20;
+    const chamfAx = SINK.minX - chamfTx * chamfExt;
+    const chamfAz = SINK.nwWestZ - chamfTz * chamfExt;
+    const chamfBx = SINK.nwNorthX + chamfTx * chamfExt;
+    const chamfBz = SINK.minZ + chamfTz * chamfExt;
     const sunkenBarriers = [
-      // North rim west of creek cascade opening
-      [[-66.7, -78.2], [cascOpenMinX, -78.2], [cascOpenMinX, -77.8], [-66.7, -77.8]],
-      // North rim between creek cascade opening and northEntry stairs
-      [[cascOpenMaxX, -78.2], [-8.5, -78.2], [-8.5, -77.8], [cascOpenMaxX, -77.8]],
-      // North rim east of northEntry stairs
-      [[5.5, -78.2], [12.8, -78.2], [12.8, -77.8], [5.5, -77.8]],
-      // West rim
-      [[-66.7, -78.2], [-66.3, -78.2], [-66.3, -21.3], [-66.7, -21.3]],
+      // North rim west of creek cascade opening (starts at NW chamfer corner x=-42.0, seals into creek west bank)
+      [[SINK.nwNorthX - 0.2, -78.2], [cascRailWestEnd, -78.2], [cascRailWestEnd, -77.8], [SINK.nwNorthX - 0.2, -77.8]],
+      // North rim between creek cascade opening and northEntry stairs (seals into creek east bank)
+      [[cascRailEastStart, -78.2], [-8.5, -78.2], [-8.5, -77.8], [cascRailEastStart, -77.8]],
+      // North rim east of northEntry stairs (extends flush into Q13 core wall)
+      [[5.5, -78.2], [13.50, -78.2], [13.50, -77.8], [5.5, -77.8]],
+      // NW chamfer rim (-66.5,-45.0) -> (-42.0,-78.0), keeps wide clearance from Q16 & R38/R89
+      [
+        [chamfAx - sinkChamferInNx * chamfHalfT, chamfAz - sinkChamferInNz * chamfHalfT],
+        [chamfBx - sinkChamferInNx * chamfHalfT, chamfBz - sinkChamferInNz * chamfHalfT],
+        [chamfBx + sinkChamferInNx * chamfHalfT, chamfBz + sinkChamferInNz * chamfHalfT],
+        [chamfAx + sinkChamferInNx * chamfHalfT, chamfAz + sinkChamferInNz * chamfHalfT],
+      ],
+      // West rim (south of NW chamfer corner z=-45.0)
+      [[-66.7, SINK.nwWestZ - 0.2], [-66.3, SINK.nwWestZ - 0.2], [-66.3, -21.3], [-66.7, -21.3]],
       // South rim west of southExit stairs
       [[-66.7, -21.7], [2.2, -21.7], [2.2, -21.3], [-66.7, -21.3]],
-      // West & East cheek glass railings of southExit B1->1F staircase
+      // West & East cheek glass railings of southExit B1->1F staircase (east cheek seals flush into Q13 sloped west wall)
       [[2.0, -36.5], [2.4, -36.5], [2.4, -21.5], [2.0, -21.5]],
-      [[11.05, -36.5], [11.45, -36.5], [11.45, -21.5], [11.05, -21.5]],
+      [[12.15, -36.5], [12.55, -36.5], [12.25, -21.5], [11.90, -21.5]],
       // Side cheek walls & center glass divider railing of northEntry stairs
       [[-8.7, -78.0], [-8.3, -78.0], [-8.3, -65.0], [-8.7, -65.0]],
       [[-1.68, -78.0], [-1.32, -78.0], [-1.32, -65.0], [-1.68, -65.0]],
       [[5.3, -78.0], [5.7, -78.0], [5.7, -65.0], [5.3, -65.0]],
       // B1 wooden boardwalk waterside steel balustrade railing
-      [[-9.22, -64.0], [-8.88, -64.0], [-8.88, -37.0], [-9.22, -37.0]],
+      [[-8.52, -63.4], [-8.18, -63.4], [-8.18, -37.0], [-8.52, -37.0]],
     ];
     sunkenBarriers.forEach((poly, i) => {
       addSolidPolygon(poly, 'railing', 'SINK_RAIL_' + i);

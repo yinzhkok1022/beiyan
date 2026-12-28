@@ -895,7 +895,22 @@ window.BeiyanApp = window.BeiyanApp || {};
     // 2. Real 30m Terrarium DEM Subdivided Terrain Surface + Sunken B1 Waterside Basin Cutout
     // ---------------------------------------------------------
     const SINK_Y = -2.2;
-    const SINK = { minX: -66.5, maxX: 12.8, minZ: -78.0, maxZ: -21.5 };
+    const SINK = { minX: -66.5, maxX: 12.8, minZ: -78.0, maxZ: -21.5, nwWestZ: -45.0, nwNorthX: -42.0 };
+    const sinkChamferDx = SINK.nwNorthX - SINK.minX;
+    const sinkChamferDz = SINK.minZ - SINK.nwWestZ;
+    const sinkChamferLen = Math.hypot(sinkChamferDx, sinkChamferDz);
+    // Inward (SE, into basin) unit normal of the NW chamfer wall (-66.5,-45.0) -> (-42.0,-78.0)
+    const sinkChamferInNx = -sinkChamferDz / sinkChamferLen;
+    const sinkChamferInNz = sinkChamferDx / sinkChamferLen;
+    function sinkChamferSignedIn(x, z) {
+      return (x - SINK.minX) * sinkChamferInNx + (z - SINK.nwWestZ) * sinkChamferInNz;
+    }
+    function isInsideSink(x, z, pad) {
+      const m = pad || 0;
+      return x >= SINK.minX - m && x <= SINK.maxX + m
+        && z >= SINK.minZ - m && z <= SINK.maxZ + m
+        && sinkChamferSignedIn(x, z) >= -m;
+    }
     const getDem = (x, z) => (collision.getDemHeight ? collision.getDemHeight(x, z) : 0);
 
     // Build continuous subdivided DEM terrain grid covering [-780, 540] x [-840, 450] with clean cutouts for SINK and the high-res carved Q13-Q16 creek woodland!
@@ -1050,19 +1065,82 @@ window.BeiyanApp = window.BeiyanApp || {};
       const creekR1 = Math.min(sinkCutR0, Math.ceil((-78.5 - zMin) / cellD));
       const hasCreekPatch = creekSmoothPts.length >= 2 && creekC1 > creekC0 && creekR1 > creekR0;
 
+      const extraPos = [];
+      const extraUv = [];
+      const extraCol = [];
+      const extraZT = [];
+      let nextExtraVert = cols * rows;
+
       for (let r = 0; r < segZ; r++) {
         const z0 = zMin + (zMax - zMin) * (r / segZ);
         const z1 = zMin + (zMax - zMin) * ((r + 1) / segZ);
         for (let c = 0; c < segX; c++) {
           const x0 = xMin + (xMax - xMin) * (c / segX);
           const x1 = xMin + (xMax - xMin) * ((c + 1) / segX);
-          // Skip ANY DEM quad intersecting the sunken B1 waterside basin (stone collars & Q13 seal the exact rim!)
-          if (x1 > SINK.minX + 0.1 && x0 < SINK.maxX - 0.1 && z1 > SINK.minZ + 0.1 && z0 < SINK.maxZ - 0.1) {
-            continue;
-          }
           // Skip coarse DEM quads replaced by the fine 1m carved Q13-Q16 woodland creek terrain patch
           if (hasCreekPatch && c >= creekC0 && c < creekC1 && r >= creekR0 && r < creekR1) {
             continue;
+          }
+          // Handle coarse DEM quads intersecting the chamfered sunken B1 waterside basin
+          if (x1 > SINK.minX + 0.1 && x0 < SINK.maxX - 0.1 && z1 > SINK.minZ + 0.1 && z0 < SINK.maxZ - 0.1) {
+            // Maximum inward signed distance over [x0,x1]x[z0,z1] is at SE corner (x1,z1); min is at NW corner (x0,z0)
+            const dNW = sinkChamferSignedIn(x0, z0);
+            const dSE = sinkChamferSignedIn(x1, z1);
+            if (dSE <= 0.1) {
+              // Quad is completely outside (NW of) the chamfered SINK basin -> keep as normal DEM terrain!
+            } else if (dNW >= 0.15) {
+              // Quad is completely inside the sunken basin -> skip cleanly
+              continue;
+            } else {
+              // Quad straddles the NW chamfer edge -> clip convex quad to the NW outside half-plane (signedIn <= 0.15)
+              // Vertex order (x0,z0)->(x0,z1)->(x1,z1)->(x1,z0) yields +Y upward normals in Three.js XZ plane
+              const a = r * cols + c;
+              const b = a + 1;
+              const d = a + cols;
+              const e = d + 1;
+              const qVerts = [
+                { x: x0, z: z0, y: positions[a * 3 + 1], r: colors[a * 3], g: colors[a * 3 + 1], b: colors[a * 3 + 2], zt: zoneTypes[a] },
+                { x: x0, z: z1, y: positions[d * 3 + 1], r: colors[d * 3], g: colors[d * 3 + 1], b: colors[d * 3 + 2], zt: zoneTypes[d] },
+                { x: x1, z: z1, y: positions[e * 3 + 1], r: colors[e * 3], g: colors[e * 3 + 1], b: colors[e * 3 + 2], zt: zoneTypes[e] },
+                { x: x1, z: z0, y: positions[b * 3 + 1], r: colors[b * 3], g: colors[b * 3 + 1], b: colors[b * 3 + 2], zt: zoneTypes[b] },
+              ];
+              const clipped = [];
+              const clipLim = 0.15;
+              for (let vi = 0; vi < qVerts.length; vi++) {
+                const curV = qVerts[vi];
+                const nxtV = qVerts[(vi + 1) % qVerts.length];
+                const fCur = sinkChamferSignedIn(curV.x, curV.z) - clipLim;
+                const fNxt = sinkChamferSignedIn(nxtV.x, nxtV.z) - clipLim;
+                if (fCur <= 0) clipped.push(curV);
+                if ((fCur < 0 && fNxt > 0) || (fCur > 0 && fNxt < 0)) {
+                  const t = fCur / (fCur - fNxt);
+                  clipped.push({
+                    x: curV.x + (nxtV.x - curV.x) * t,
+                    z: curV.z + (nxtV.z - curV.z) * t,
+                    y: curV.y + (nxtV.y - curV.y) * t,
+                    r: curV.r + (nxtV.r - curV.r) * t,
+                    g: curV.g + (nxtV.g - curV.g) * t,
+                    b: curV.b + (nxtV.b - curV.b) * t,
+                    zt: curV.zt,
+                  });
+                }
+              }
+              if (clipped.length >= 3) {
+                const baseIdx = nextExtraVert;
+                for (let vi = 0; vi < clipped.length; vi++) {
+                  const cv = clipped[vi];
+                  extraPos.push(cv.x, cv.y, cv.z);
+                  extraUv.push(cv.x / 24, cv.z / 24);
+                  extraCol.push(cv.r, cv.g, cv.b);
+                  extraZT.push(cv.zt);
+                  nextExtraVert++;
+                }
+                for (let k = 1; k < clipped.length - 1; k++) {
+                  indices.push(baseIdx, baseIdx + k, baseIdx + k + 1);
+                }
+              }
+              continue;
+            }
           }
           const a = r * cols + c;
           const b = a + 1;
@@ -1073,14 +1151,34 @@ window.BeiyanApp = window.BeiyanApp || {};
         }
       }
 
+      let finalPos = positions;
+      let finalUv = uvs;
+      let finalCol = colors;
+      let finalZT = zoneTypes;
+      if (extraPos.length > 0) {
+        const extraVerts = extraZT.length;
+        finalPos = new Float32Array(positions.length + extraPos.length);
+        finalPos.set(positions);
+        finalPos.set(extraPos, positions.length);
+        finalUv = new Float32Array(uvs.length + extraUv.length);
+        finalUv.set(uvs);
+        finalUv.set(extraUv, uvs.length);
+        finalCol = new Float32Array(colors.length + extraCol.length);
+        finalCol.set(colors);
+        finalCol.set(extraCol, colors.length);
+        finalZT = new Uint8Array(zoneTypes.length + extraVerts);
+        finalZT.set(zoneTypes);
+        finalZT.set(extraZT, zoneTypes.length);
+      }
+
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.setAttribute('position', new THREE.BufferAttribute(finalPos, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(finalUv, 2));
+      geo.setAttribute('color', new THREE.BufferAttribute(finalCol, 3));
       geo.setIndex(indices);
       geo.computeVertexNormals();
       demGeoRef = geo;
-      demZoneTypes = zoneTypes;
+      demZoneTypes = finalZT;
 
       const grassTex = textures.grass.clone();
       grassTex.repeat.set(1, 1);
@@ -1291,16 +1389,19 @@ window.BeiyanApp = window.BeiyanApp || {};
     });
     const cascadeOpenMinX = (data.creek && data.creek.cascade) ? data.creek.cascade.openingMinX : -18.2;
     const cascadeOpenMaxX = (data.creek && data.creek.cascade) ? data.creek.cascade.openingMaxX : -11.2;
-    // Single simply-connected C-shaped rim collar (leaves the cascade mouth x=[-18.2..-11.2] completely open!)
+    // Exact north rim mouth corners aligned 1:1 with SINK_RAIL_0 (-17.30) & SINK_RAIL_1 (-11.65)
+    const cascadeWallMinX = Math.max(cascadeOpenMinX, -17.30);
+    const cascadeWallMaxX = Math.min(cascadeOpenMaxX, -11.65);
+    // Single simply-connected C-shaped rim collar (leaves the cascade mouth open and chamfers NW away from Q16/R38/R89!)
     const rimPlazaCShape = [
       [cascadeOpenMaxX, -81.6], [14.0, -81.6], [14.0, -18.5],
       [76.22, -17.5], [76.22, -7.11], [39.03, -9.55], [30.53, -8.2],
       [-5.65, -12.39], [-12.5, -5.68], [-21.88, -4.1], [-32.58, -7.04],
       [-45.96, -8.59], [-59.35, -14.39], [-68.5, -15.6],
-      [-68.5, -80.2], [cascadeOpenMinX, -80.2],
-      [cascadeOpenMinX, SINK.minZ], [SINK.minX, SINK.minZ],
-      [SINK.minX, SINK.maxZ], [SINK.maxX, SINK.maxZ],
-      [SINK.maxX, SINK.minZ], [cascadeOpenMaxX, SINK.minZ],
+      [-68.5, -45.66], [-42.86, -80.2], [cascadeOpenMinX, -80.2],
+      [cascadeWallMinX, SINK.minZ], [SINK.nwNorthX, SINK.minZ],
+      [SINK.minX, SINK.nwWestZ], [SINK.minX, SINK.maxZ],
+      [SINK.maxX, SINK.maxZ], [SINK.maxX, SINK.minZ], [cascadeWallMaxX, SINK.minZ],
     ];
     const rimPlazaShape = makeShapeFromXZ(rimPlazaCShape);
     const rimPlazaGeo = new THREE.ExtrudeGeometry(rimPlazaShape, { depth: 0.16, bevelEnabled: false });
@@ -1314,18 +1415,26 @@ window.BeiyanApp = window.BeiyanApp || {};
     rimPlazaMesh.receiveShadow = true;
     root.add(rimPlazaMesh);
 
-    // Sunken B1 Waterside Plaza Floor (y = -2.2m) + Granite Retaining Walls on North / West / South sides
-    const sinkW = SINK.maxX - SINK.minX;
-    const sinkD = SINK.maxZ - SINK.minZ;
-    const sinkCX = (SINK.minX + SINK.maxX) * 0.5;
-    const sinkCZ = (SINK.minZ + SINK.maxZ) * 0.5;
-
+    // Sunken B1 Waterside Plaza Floor (y = -2.2m, chamfered to match SINK) + Granite Retaining Walls on North / NW / West / South sides
+    const sinkFloorPoly = [
+      [SINK.minX - 0.3, SINK.maxZ + 0.3],
+      [SINK.maxX + 0.3, SINK.maxZ + 0.3],
+      [SINK.maxX + 0.3, SINK.minZ - 0.3],
+      [SINK.nwNorthX - 0.15, SINK.minZ - 0.3],
+      [SINK.minX - 0.3, SINK.nwWestZ - 0.15],
+    ];
+    const sinkFloorGeo = new THREE.ExtrudeGeometry(makeShapeFromXZ(sinkFloorPoly), { depth: 0.2, bevelEnabled: false });
+    sinkFloorGeo.rotateX(-Math.PI / 2);
+    const sfUv = sinkFloorGeo.attributes.uv;
+    for (let i = 0; i < sfUv.count; i++) {
+      sfUv.setXY(i, sfUv.getX(i) / 6.5, sfUv.getY(i) / 6.5);
+    }
     const sinkFloorMat = plazaStoneMat.clone();
     sinkFloorMat.map = textures.plaza.clone();
-    sinkFloorMat.map.repeat.set(14, 10);
+    sinkFloorMat.map.repeat.set(1, 1);
     sinkFloorMat.map.needsUpdate = true;
-    const sinkFloor = new THREE.Mesh(new THREE.BoxGeometry(sinkW + 0.6, 0.2, sinkD + 0.6), sinkFloorMat);
-    sinkFloor.position.set(sinkCX, SINK_Y - 0.1, sinkCZ);
+    const sinkFloor = new THREE.Mesh(sinkFloorGeo, sinkFloorMat);
+    sinkFloor.position.y = SINK_Y - 0.2;
     sinkFloor.receiveShadow = true;
     root.add(sinkFloor);
 
@@ -1348,18 +1457,20 @@ window.BeiyanApp = window.BeiyanApp || {};
       root.add(cap);
     }
     // Retaining walls with clean openings for:
-    // 1) Q13-Q16 Creek Rock Cascade (x = -18.2..-11.2)
+    // 1) Q13-Q16 Creek Rock Cascade (x = -17.30..-11.65, synced 1:1 with glass railings & creek bank)
     // 2) North entry grand stairs (x = -8.5..5.5)
-    // 3) South B1->1F exit stairs (x = 2.2..11.4)
-    addRetainingWall(SINK.minX, SINK.minZ, cascadeOpenMinX, SINK.minZ);
-    addRetainingWall(cascadeOpenMaxX, SINK.minZ, -8.5, SINK.minZ);
-    addRetainingWall(5.5, SINK.minZ, SINK.maxX, SINK.minZ);
-    addRetainingWall(SINK.minX, SINK.minZ, SINK.minX, SINK.maxZ);
+    // 3) South B1->1F exit stairs (x = 2.2..12.5)
+    addRetainingWall(SINK.nwNorthX, SINK.minZ, cascadeWallMinX, SINK.minZ);
+    addRetainingWall(cascadeWallMaxX, SINK.minZ, -8.5, SINK.minZ);
+    addRetainingWall(5.5, SINK.minZ, 13.45, SINK.minZ);
+    addRetainingWall(SINK.minX, SINK.nwWestZ, SINK.nwNorthX, SINK.minZ);
+    addRetainingWall(SINK.minX, SINK.nwWestZ, SINK.minX, SINK.maxZ);
     addRetainingWall(SINK.minX, SINK.maxZ, 2.2, SINK.maxZ);
 
     function isInsidePondPlaza(x, z, pad) {
       const m = pad || 0;
-      return x >= -70 - m && x <= 16 + m && z >= -82 - m && z <= -12 + m;
+      return x >= -70 - m && x <= 16 + m && z >= -82 - m && z <= -12 + m
+        && sinkChamferSignedIn(x, z) >= -(2.6 + m);
     }
 
     // ---------------------------------------------------------
@@ -1479,7 +1590,7 @@ window.BeiyanApp = window.BeiyanApp || {};
     // Support height strictly clears BOTH the rendered DEM triangles AND shrunk sunken-rim plaza (zero grass/plaza bleed!)
     function getRoadSupportY(x, z) {
       let y = Math.max(getDem(x, z), getTerrainMeshY(x, z));
-      if (x >= -69.5 && x <= 77.0 && z >= -82.0 && z <= -3.5) {
+      if (x >= -69.5 && x <= 77.0 && z >= -82.0 && z <= -3.5 && sinkChamferSignedIn(x, z) >= -2.5) {
         if (y < 0.06) y = 0.06;
       }
       return y;
@@ -1506,7 +1617,7 @@ window.BeiyanApp = window.BeiyanApp || {};
       let cur = [];
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
-        const inSink = p[0] > SINK.minX - 2 && p[0] < SINK.maxX + 2 && p[1] > SINK.minZ - 2 && p[1] < SINK.maxZ + 2;
+        const inSink = isInsideSink(p[0], p[1], 1.5);
         if (!inSink) {
           cur.push(p);
         } else {
@@ -2201,15 +2312,15 @@ window.BeiyanApp = window.BeiyanApp || {};
           cascadeFoamSheets.push({ mesh: spill, phase: s * 1.4 });
         }
 
-        // Stacked mossy flanking boulders hugging both cut ends of the retaining wall (x=-18.2 & x=-11.2)
+        // Stacked mossy flanking boulders hugging both cut ends of the retaining wall (-17.30 & -11.65)
         for (const side of [-1, 1]) {
-          const bankX = side < 0 ? cascadeOpenMinX : cascadeOpenMaxX;
+          const bankX = side < 0 ? cascadeWallMinX : cascadeWallMaxX;
           for (let k = 0; k < 8; k++) {
             const frac = k / 7;
             const bz = zStart - 0.4 + (zEnd - zStart + 0.8) * frac;
             const by = topY + (botY - topY) * frac + 0.12 + (k % 2) * 0.26;
             rockPlacements.push({
-              x: bankX + side * (0.25 + rng() * 0.65),
+              x: bankX + side * (0.05 + rng() * 0.50),
               y: by,
               z: bz + (rng() - 0.5) * 0.35,
               sx: 0.85 + rng() * 0.55,
@@ -2801,6 +2912,19 @@ window.BeiyanApp = window.BeiyanApp || {};
       });
     }
 
+    canalWaterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1a6e66, // Iconic emerald-teal Jing-Mi Waterduct hue
+      roughness: 0.10,
+      metalness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.4,
+      normalMap: waterNormal,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      transparent: true,
+      opacity: 0.89,
+    });
+
     // 4.5E2. Ornamental Garden Ponds (K-north courtyard water features & East context water garden)
     if (data.gardenPonds && data.gardenPonds.length) {
       const gpCopingMat = new THREE.MeshStandardMaterial({ color: 0x87837a, roughness: 0.82, metalness: 0.04 });
@@ -2927,18 +3051,6 @@ window.BeiyanApp = window.BeiyanApp || {};
     }
 
     // 4.5F. Canals: Jing-Mi Waterduct (京密引水渠) & NW J-Zone Lake Edge (data.canals)
-    canalWaterMat = new THREE.MeshPhysicalMaterial({
-      color: 0x1a6e66, // Iconic emerald-teal Jing-Mi Waterduct hue
-      roughness: 0.10,
-      metalness: 0.16,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 1.4,
-      normalMap: waterNormal,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      transparent: true,
-      opacity: 0.89,
-    });
     (data.canals || []).forEach((cn) => {
       if (!cn.polygon || cn.polygon.length < 3) return;
       if (cn.type === 'canal') {
@@ -3517,8 +3629,75 @@ window.BeiyanApp = window.BeiyanApp || {};
       return false;
     }
 
+    // Centerlines of all sunken basin (SINK) retaining walls, glass railings, stair cheeks & B1 boardwalk railing
+    // (rail collider half-thickness is ~0.20m; callers pass desired net edge clearance + object radius + 0.25m buffer)
+    const sinkRailingSegments = [
+      // North retaining wall / rim (SINK_RAIL_0, cascade mouth, SINK_RAIL_1, SINK_RAIL_2 into Q13 wall)
+      [SINK.nwNorthX - 0.2, SINK.minZ, 13.6, SINK.minZ],
+      // NW chamfer retaining wall (SINK_RAIL_3)
+      [SINK.minX, SINK.nwWestZ, SINK.nwNorthX, SINK.minZ],
+      // West retaining wall (SINK_RAIL_4)
+      [SINK.minX, SINK.nwWestZ - 0.2, SINK.minX, SINK.maxZ + 0.2],
+      // South retaining wall (SINK_RAIL_5)
+      [SINK.minX - 0.2, SINK.maxZ, 2.2, SINK.maxZ],
+      // southExit B1->1F staircase west & east cheek railings (SINK_RAIL_6, SINK_RAIL_7)
+      [2.2, -36.5, 2.2, SINK.maxZ],
+      [12.28, -36.5, 12.02, SINK.maxZ],
+      // northEntry grand staircase cheek walls & center divider (SINK_RAIL_8, 9, 10)
+      [-8.5, SINK.minZ, -8.5, -65.0],
+      [-1.5, SINK.minZ, -1.5, -65.0],
+      [5.5, SINK.minZ, 5.5, -65.0],
+      // B1 wooden boardwalk waterside railing (SINK_RAIL_11)
+      [-8.35, -63.4, -8.35, -37.0],
+      [-9.05, -64.0, -9.05, -37.0],
+      // Q13 north elevated terrace railings & downward stair cheeks (Q13_NORTH_RAIL_0..5)
+      [47.8, -80.5, 47.8, -64.0],
+      [66.4, -80.5, 66.4, -64.0],
+      [47.8, -80.5, 51.6, -80.5],
+      [62.6, -80.5, 66.4, -80.5],
+      [51.6, -95.0, 51.6, -80.5],
+      [62.6, -95.0, 62.6, -80.5],
+    ];
+    function isNearSinkRailing(x, z, centerDist) {
+      // Keep clear of northEntry (x=-8.5..5.5, z=-78..-65) & southExit (x=2.2..12.5, z=-36.5..-21.5) stair footprints
+      if (x >= -8.5 - centerDist && x <= 5.5 + centerDist && z >= -78.0 - centerDist && z <= -65.0 + centerDist) return true;
+      if (x >= 2.2 - centerDist && x <= 12.5 + centerDist && z >= -36.5 - centerDist && z <= -21.5 + centerDist) return true;
+      const limSq = centerDist * centerDist;
+      for (let i = 0; i < sinkRailingSegments.length; i++) {
+        const s = sinkRailingSegments[i];
+        if (pointToSegDistSq(x, z, s[0], s[1], s[2], s[3]) < limSq) return true;
+      }
+      return false;
+    }
+
+    function canPlaceShrub(x, z, scale) {
+      const r = Math.max(0.45, 0.72 * scale);
+      // Maintain >= 1.45m net clearance from all sunken basin (SINK) retaining walls, railings & stairs
+      if (isNearSinkRailing(x, z, 1.45 + r + 0.25)) return false;
+      // Maintain >= 1.30m net edge-to-edge clearance from already-placed shrubs
+      for (let i = 0; i < shrubPlacements.length; i++) {
+        const s = shrubPlacements[i];
+        const sr = Math.max(0.45, 0.72 * s.scale);
+        const minDist = r + sr + 1.35;
+        if (Math.abs(s.x - x) < minDist && Math.abs(s.z - z) < minDist) {
+          if (Math.hypot(s.x - x, s.z - z) < minDist) return false;
+        }
+      }
+      // Maintain >= 1.30m net edge-to-edge clearance from already-placed trees
+      for (let i = 0; i < treePlacements.length; i++) {
+        const t = treePlacements[i];
+        const tr = Math.max(0.28, 0.30 * t.scale);
+        const minDist = r + tr + 1.35;
+        if (Math.abs(t.x - x) < minDist && Math.abs(t.z - z) < minDist) {
+          if (Math.hypot(t.x - x, t.z - z) < minDist) return false;
+        }
+      }
+      return true;
+    }
+
     function canPlaceTree(x, z) {
       if (isInsidePondPlaza(x, z, 2.5)) return false;
+      if (isNearSinkRailing(x, z, 1.45 + 0.45 + 0.25)) return false;
       // Keep K-EXH south arrival plaza open and clean
       if (x >= -18 && x <= 102 && z >= -368 && z <= -320) return false;
       if (isExcludedFromLandscape(x, z, 0.4)) return false;
@@ -3544,6 +3723,15 @@ window.BeiyanApp = window.BeiyanApp || {};
           if (Math.hypot(t.x - x, t.z - z) < 7.5) return false;
         }
       }
+      // Maintain >= 1.30m net edge-to-edge clearance from any already-placed shrubs
+      for (let i = 0; i < shrubPlacements.length; i++) {
+        const s = shrubPlacements[i];
+        const sr = Math.max(0.45, 0.72 * s.scale);
+        const minDist = 0.45 + sr + 1.35;
+        if (Math.abs(s.x - x) < minDist && Math.abs(s.z - z) < minDist) {
+          if (Math.hypot(s.x - x, s.z - z) < minDist) return false;
+        }
+      }
       return true;
     }
 
@@ -3567,7 +3755,10 @@ window.BeiyanApp = window.BeiyanApp || {};
         const sz = -148 + rng() * 65;
         if (!isInsidePondPlaza(sx, sz, 1.0) && !isExcludedFromLandscape(sx, sz, -0.8)
           && collision.isClearOfBuildingsAndWater(sx, sz, 2.4) && !collision.isNearAnyRoad(sx, sz, 1.0)) {
-          shrubPlacements.push({ x: sx, z: sz, scale: 0.65 + rng() * 0.55 });
+          const scale = 0.65 + rng() * 0.55;
+          if (canPlaceShrub(sx, sz, scale)) {
+            shrubPlacements.push({ x: sx, z: sz, scale });
+          }
         }
       }
     }
@@ -3635,7 +3826,10 @@ window.BeiyanApp = window.BeiyanApp || {};
         const z = minZ + rng() * (maxZ - minZ);
         if (!collision.pointInPolygon(x, z, pk.polygon)) continue;
         if (!isExcludedFromLandscape(x, z, -0.6) && collision.isClearOfBuildingsAndWater(x, z, 2.5) && !collision.isNearAnyRoad(x, z, 1.0)) {
-          shrubPlacements.push({ x, z, scale: 0.7 + rng() * 0.65 });
+          const scale = 0.7 + rng() * 0.65;
+          if (canPlaceShrub(x, z, scale)) {
+            shrubPlacements.push({ x, z, scale });
+          }
         }
       }
     });
@@ -3675,7 +3869,10 @@ window.BeiyanApp = window.BeiyanApp || {};
         const x = wc[0] + Math.cos(ang) * (31 + rng() * 4);
         const z = wc[1] + Math.sin(ang) * (29 + rng() * 4);
         if (!isInsidePondPlaza(x, z, -1.0) && collision.isClearOfBuildingsAndWater(x, z, 2.2) && !collision.isNearAnyRoad(x, z, 0.8) && x < -12) {
-          shrubPlacements.push({ x, z, scale: 0.72 + rng() * 0.45 });
+          const scale = 0.72 + rng() * 0.45;
+          if (canPlaceShrub(x, z, scale)) {
+            shrubPlacements.push({ x, z, scale });
+          }
         }
       }
     }
@@ -4011,19 +4208,41 @@ window.BeiyanApp = window.BeiyanApp || {};
       if (isExcludedFromLandscape(x, z, -0.5)) return;
       if (!collision.isClearOfBuildingsAndWater(x, z, 2.0)) return;
       if (collision.isNearAnyRoad(x, z, 0.7)) return;
+      // Keep >= 1.45m net clearance from all sunken basin (SINK) retaining walls, railings & stairs
+      if (isNearSinkRailing(x, z, 1.95)) return;
       for (let i = 0; i < lampPositions.length; i++) {
         if (Math.hypot(lampPositions[i].x - x, lampPositions[i].z - z) < 20) return;
+      }
+      // Maintain >= 1.30m net edge-to-edge clearance from all placed trees and shrubs
+      const lampR = 0.18;
+      for (let i = 0; i < treePlacements.length; i++) {
+        const t = treePlacements[i];
+        const tr = Math.max(0.28, 0.30 * t.scale);
+        const minDist = lampR + tr + 1.35;
+        if (Math.abs(t.x - x) < minDist && Math.abs(t.z - z) < minDist) {
+          if (Math.hypot(t.x - x, t.z - z) < minDist) return;
+        }
+      }
+      for (let i = 0; i < shrubPlacements.length; i++) {
+        const s = shrubPlacements[i];
+        const sr = Math.max(0.45, 0.72 * s.scale);
+        const minDist = lampR + sr + 1.35;
+        if (Math.abs(s.x - x) < minDist && Math.abs(s.z - z) < minDist) {
+          if (Math.hypot(s.x - x, s.z - z) < minDist) return;
+        }
       }
       lampPositions.push({ x, z });
     }
 
-    // Around pond plaza & courtyards & campus ring
+    // Around sunken pond 1F rim promenade (kept >= 1.85m clear of all SINK retaining walls & railings)
     if (data.water) {
-      const wc = data.water.center;
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        addLampIfValid(wc[0] + Math.cos(a) * 32, wc[1] + Math.sin(a) * 29);
-      }
+      [
+        [-24.0, -18.8],
+        [-50.0, -18.8],
+        [-69.0, -34.0],
+        [-53.0, -67.0],
+        [-30.0, -80.6],
+      ].forEach((p) => addLampIfValid(p[0], p[1]));
     }
     (data.courtyards || []).forEach((ct) => {
       addLampIfValid(ct.center[0] + 10, ct.center[1] + 10);
